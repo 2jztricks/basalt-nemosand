@@ -1,0 +1,17 @@
+Run,Task,Scoring width,Positions,Same generated IDs,Identical score records to control,Same top1 as control,Same top1 as original greedy,Max absolute logp difference on supplied ID
+b0-q,Greek,1,256,True,256,256,256,0.0
+b0-q,Greek,4,256,True,256,256,256,0.0
+b0-q,Printing,1,256,True,256,256,256,0.0
+b0-q,Printing,4,256,True,256,256,256,0.0
+b0-q,TypeScript,1,256,True,256,256,256,0.0
+b0-q,TypeScript,4,256,True,256,256,256,0.0
+b0-q,Vienna,1,256,True,256,256,256,0.0
+b0-q,Vienna,4,256,True,256,256,256,0.0
+b1-q,Greek,1,256,True,256,256,256,0.0
+b1-q,Greek,4,256,True,256,256,256,0.0
+b1-q,Printing,1,256,True,256,256,256,0.0
+b1-q,Printing,4,256,True,256,256,256,0.0
+b1-q,TypeScript,1,256,True,256,256,256,0.0
+b1-q,TypeScript,4,256,True,256,256,256,0.0
+b1-q,Vienna,1,256,True,256,256,256,0.0
+b1-q,Vienna,4,256,True,256,256,256,0.0

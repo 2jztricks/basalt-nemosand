@@ -1,0 +1,9 @@
+Task,Method,Output IDs,Width 4 calls,Width 8 calls,IDs per pass,Modeled with native time t/s,Extra budget for current speed us per pass,Extra budget for 300 us per pass,Required full pass ms for 800,Extra cost 0.3ms t/s,Extra cost 1ms t/s
+conv,four,1698,688,0,2.468,286.3,714,-394,3.085,276.67,256.54
+conv,eight,1698,0,572,2.9685,268.22,159,-1172,3.7107,261.14,245.99
+conv,adaptive,1698,595,61,2.5884,292.54,941,-220,3.2355,282.95,262.84
+conv,conservative,1698,662,15,2.5081,289.13,811,-314,3.1352,279.47,259.25
+prose,four,1177,539,0,2.1837,276.79,812,-610,2.7296,266.65,245.66
+prose,eight,1177,0,460,2.5587,257.63,264,-1403,3.1984,250.08,234.07
+prose,adaptive,1177,493,35,2.2292,277.79,858,-594,2.7865,267.78,247.01
+prose,conservative,1177,532,5,2.1918,277.16,825,-602,2.7398,267.03,246.04

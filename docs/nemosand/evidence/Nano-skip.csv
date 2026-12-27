@@ -1,0 +1,17 @@
+Setting,Sequence,Stream,Generated,Elapsed decode ms,t/s,Windows,Matched reference,Mean verification ms,Mean other ms,Verified tokens per pass,Mean width,Lookup windows,Mean width 3 neural verify ms,Mean width 4 neural verify ms,Fresh prompt count,Reused count,Run
+Original,0,conv,1698,6526.0,260.19,795,True,7.3592,0.8496,2.1358,3.318,14,7.0301,7.8453,39,0,b0-a
+Original,1,prose,1177,4839.7,243.2,662,True,6.5571,0.7536,1.7779,2.702,3,6.6225,7.2908,22,0,b0-a
+Original,2,prose,1177,4537.9,259.37,642,True,6.325,0.7434,1.8333,2.801,2,6.3469,6.8934,22,0,b0-a
+Original,3,conv,1698,6355.6,267.17,796,True,7.1637,0.8208,2.1332,3.255,11,6.8518,7.6667,39,0,b0-a
+Original,0,conv,1698,6533.0,259.91,799,True,7.3577,0.8187,2.1252,3.31,16,7.0522,7.8225,39,0,b0-b
+Original,1,prose,1177,4831.5,243.61,660,True,6.5714,0.7491,1.7833,2.686,2,6.6485,7.3374,22,0,b0-b
+Original,2,prose,1177,4546.2,258.9,642,True,6.3397,0.7416,1.8333,2.78,1,6.3762,6.9238,22,0,b0-b
+Original,3,conv,1698,6348.7,267.46,797,True,7.1553,0.8104,2.1305,3.242,13,6.8702,7.6137,39,0,b0-b
+Skip index query,0,conv,1698,6510.1,260.83,799,True,7.3278,0.82,2.1252,3.303,16,7.0145,7.8267,39,0,b1-a
+Skip index query,1,prose,1177,4802.3,245.09,660,True,6.5289,0.7473,1.7833,2.692,2,6.5981,7.3054,22,0,b1-a
+Skip index query,2,prose,1177,4628.8,254.28,656,True,6.3379,0.7182,1.7942,2.662,2,6.5012,6.894,22,0,b1-a
+Skip index query,3,conv,1698,6329.3,268.28,799,True,7.1012,0.8203,2.1252,3.209,13,6.836,7.5956,39,0,b1-a
+Skip index query,0,conv,1698,6515.9,260.59,799,True,7.3331,0.822,2.1252,3.305,16,7.0214,7.8254,39,0,b1-b
+Skip index query,1,prose,1177,4812.5,244.57,660,True,6.5388,0.7528,1.7833,2.692,2,6.601,7.3293,22,0,b1-b
+Skip index query,2,prose,1177,4540.8,259.21,647,True,6.2824,0.7358,1.8192,2.75,2,6.3419,6.8382,22,0,b1-b
+Skip index query,3,conv,1698,6425.4,264.26,799,True,7.2282,0.8136,2.1252,3.297,14,6.9538,7.6523,39,0,b1-b

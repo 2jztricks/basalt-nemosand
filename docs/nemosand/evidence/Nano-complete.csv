@@ -1,0 +1,16 @@
+Candidate,Workload,Max output,Seed,Prompt tokens,Cached tokens,Generated tokens,Reasoning tokens,Answer characters,Decode t/s,Wall seconds,Finish reason
+Live equivalent,Conversation,8192,9125,39,0,6627,5774,3716,262.6,25.54,stop
+Live equivalent,Conversation,8192,9126,39,38,5106,4402,2844,239.4,21.47,stop
+Sectors,Conversation,8192,9125,39,0,4010,3291,2938,264.1,15.46,stop
+Sectors,Conversation,8192,9126,39,38,4005,3368,2672,266.5,15.17,stop
+Sectors,English,3072,,37,0,1430,1185,1235,282.1,5.32,stop
+Sectors,Python,3072,,36,0,456,272,667,235.5,2.18,stop
+Sectors,Greek,3072,,45,0,891,476,928,188.4,4.98,stop
+Sparse,Conversation,4096,9125,39,38,3343,2644,2853,261.1,12.95,stop
+Sparse,Conversation,4096,9126,39,38,4096,4055,173,256.1,16.13,length
+Live equivalent,English,3072,,37,0,1570,1335,1167,287.4,5.78,stop
+Live equivalent,Python,3072,,36,0,514,325,683,204.7,2.76,stop
+Live equivalent,Greek,3072,,45,0,648,279,852,171.2,4.06,stop
+Sparse,English,3072,,37,0,2390,2164,1154,318.2,7.79,stop
+Sparse,Python,3072,,36,0,554,362,693,255.8,2.4,stop
+Sparse,Greek,3072,,45,0,730,377,828,195.6,3.97,stop

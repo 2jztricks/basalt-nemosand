@@ -1,0 +1,13 @@
+Task,Tie policy,Width,Tokens,Smallest base shortlist for 800
+conv,Ties always win,8,1698,1771
+conv,Ties always win,16,1698,1896
+conv,Ties always win,Adaptive 4-16,1698,363
+conv,Ties always lose,8,1698,1801
+conv,Ties always lose,16,1698,1928
+conv,Ties always lose,Adaptive 4-16,1698,373
+prose,Ties always win,8,1177,2601
+prose,Ties always win,16,1177,3901
+prose,Ties always win,Adaptive 4-16,1177,696
+prose,Ties always lose,8,1177,2629
+prose,Ties always lose,16,1177,3942
+prose,Ties always lose,Adaptive 4-16,1177,722

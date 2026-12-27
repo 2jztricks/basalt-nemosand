@@ -1,0 +1,4 @@
+Mode,Case,Tokens,Decode ms,Generated t/s,Windows,Matched single-row choices,Differing,First different index,Thinking tokens incl markers,Thinking differences,Visible differences incl EOS,Correct objects
+auto-full,conv,1698,7059.2,240.54,812,1698,0,,988,0,0,
+auto-full,prose,1177,5342.9,220.29,687,1177,0,,341,0,0,
+auto-full,struct,7442,8412.7,884.61,455,7442,0,,982,0,0,200

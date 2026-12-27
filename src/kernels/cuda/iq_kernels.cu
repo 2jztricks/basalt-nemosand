@@ -50,6 +50,9 @@
 #ifndef IQ_DEV_ONLY   // host side: another translation unit takes only the device code above
 #include "mxfp4_resident.cuh"
 #include "mx_mma.cuh"
+#ifdef BASALT_NEMOSAND_M4
+thread_local int ns_peer_mask=0;
+#endif  // BASALT_NEMOSAND_M4
 namespace basalt::kernels {
 #include "nvfp4_grouped_mma.cuh"
 
@@ -647,6 +650,10 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
             launch_dependent_smem<512>(sector_down<true>, grid, 0, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         else if (chain)
             launch_dependent_smem<512>(sector_down<false>, grid, 0, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+#ifdef BASALT_NEMOSAND_M4
+        else if(ns_peer_mask&2)
+            sector_down<false,true><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+#endif  // BASALT_NEMOSAND_M4
         else
             sector_down<false><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         check("native_expert_grouped/sectors");

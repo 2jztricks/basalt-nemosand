@@ -1,0 +1,4 @@
+Method,Vectors,Bit exact,Exact %,Relative RMS %,Above 0.1%,Worst relative %,Top1 vs frozen conversation,Top1 vs frozen prose
+freeze-a,22069,21972,99.56047,0.0019606,9,0.352857,93,95
+freeze-b,22067,21983,99.61934,0.0010822,1,0.12327,93,96
+freeze-c,22070,22070,100.0,0.0,0,0.0,93,96

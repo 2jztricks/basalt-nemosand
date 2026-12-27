@@ -1,0 +1,5 @@
+Stream,Drafter,Nonfinal passes,Rejects,Correct recovery after reject,Full accepts,Correct next after full,Hit pct,Measured original decode ms,Original verification ms,Original tok/s,Free nonverification tok/s,Required verifier cut pct
+conv,stock,737,570,152,167,90,32.84,7059.2,6385.81,240.5,265.9,66.8
+conv,crown,743,573,185,170,107,39.3,7059.2,6385.81,240.5,265.9,66.8
+prose,stock,597,533,146,64,21,27.97,5342.9,4850.92,220.3,242.6,69.7
+prose,crown,547,461,134,86,38,31.44,5342.9,4850.92,220.3,242.6,69.7

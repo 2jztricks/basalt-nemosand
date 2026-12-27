@@ -1,0 +1,5 @@
+Mode,Run,Tier lookups,Main %,Peer %,CPU %,CPU MB,CPU ms,CPU GB/s,Host wait peer ms
+Original,b0-a,1738996,38.2,56.1,5.7,348562,4736.8,73.6,4144.7
+Original,b0-b,1757642,37.9,56.2,5.9,362801,4942.1,73.4,4194.5
+Paired weights,b1-a,1737773,37.9,56.4,5.7,347727,4730.2,73.5,4182.4
+Paired weights,b1-b,1759591,37.8,56.2,5.9,363258,4958.5,73.3,4217.3

@@ -1,0 +1,28 @@
+--- a/src/models/mistral5/session_forward.cpp
++++ b/src/models/mistral5/session_forward.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include <cstdlib>
+ // src/models/mistral5/session_forward.cpp - a Mistral 5 session's forward: a call's staging, the window's graph, the
+ // blocks' launches and the draw.
+@@ -260,7 +261,19 @@
+ // segment's rows read its session's cache (layer `state`) up to its own keys' bound.
+ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
+                    int64_t keys, float* out, bool xq, int state, int64_t prompt_end) {
+-    sdsa_keys(w, s, c, x, rows, pos, false, xq, state);
++    // A replay of this key bucket cannot enter sparse selection. Keep the index keys for future windows.
++    static const bool short_q = [](){const char* q=std::getenv("NS_SHORT_Q");return q && std::atoi(q)==1;}();
++    const bool omit = short_q && &w==&w_ && state>=0 && segs_.empty() && !w.prompt_rows(rows) &&
++                      rows>=1 && rows<=4 && keys>0 && keys<=g_.top_k;
++    if(short_q && &w==&w_ && state>=0 && segs_.empty() && rows>=1 && rows<=4){
++        static thread_local unsigned seen=0;
++        const unsigned bit=1u<<((omit?0:4)+rows);
++        if(!(seen&bit)){
++            std::fprintf(stderr,"NS_SHORT_Q %d R=%d keys=%lld topk=%d\n",(int)omit,rows,(long long)keys,g_.top_k);
++            seen|=bit;
++        }
++    }
++    sdsa_keys(w, s, c, x, rows, pos, omit, xq, state);
+     const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows;
+     const int H = g_.idx_heads;
+     const float scale = 1.0f / std::sqrt((float) g_.head_dim);

@@ -1,0 +1,13 @@
+Order,Setting,Test,Cached prompt,Output,Reasoning,Decode ms,t/s,Windows,Output/window,ms/window,Stops,Correct JSON objects
+0,web,conv,0,1200,941,5961.1,201.3,654,1.835,9.115,length,
+0,web,struct,0,7456,995,8891.1,838.6,473,15.763,18.797,stop,200
+0,web,prose,0,1191,324,6186.8,192.5,720,1.654,8.593,stop,
+1,cli,conv,0,1200,772,5688.2,211.0,649,1.849,8.765,length,
+1,cli,struct,0,7449,988,8389.6,887.9,420,17.736,19.975,stop,200
+1,cli,prose,0,1200,328,5690.9,210.9,683,1.757,8.332,length,
+2,cli,conv,0,1200,1199,5357.6,224.0,636,1.887,8.424,length,
+2,cli,struct,0,7451,990,8291.8,898.6,411,18.129,20.175,stop,200
+2,cli,prose,0,1200,338,5894.9,203.6,700,1.714,8.421,length,
+3,web,conv,0,1200,1199,5908.3,203.1,695,1.727,8.501,length,
+3,web,struct,0,6587,126,7259.5,907.4,342,19.26,21.227,stop,200
+3,web,prose,0,1200,680,6096.5,196.8,710,1.69,8.587,length,

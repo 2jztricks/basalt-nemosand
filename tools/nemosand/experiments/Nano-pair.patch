@@ -1,0 +1,27 @@
+--- a/src/kernels/cuda/iq_kernels.cu
++++ b/src/kernels/cuda/iq_kernels.cu
+@@ -643,11 +643,22 @@
+     if (g_exp_phase == 1) return;
+     if (L.down_sectors) {
+         const dim3 grid(24, (unsigned) gy);
+-        // Both variants read sector weights. Use paired register lookups on narrow windows.
+-        if (chain && cap_entries == cap_groups && cap_entries <= 30 && cap_entries % 10 == 0)
++        static const int flags = [](){const char* q=std::getenv("NS_PAIR");return q?std::atoi(q):0;}();
++        const bool pair40=chain && (flags&1) && cap_entries==40 && cap_groups==40;
++        const bool pairpeer=!chain && (flags&2) && (ns_peer_mask&2);
++        if(pair40 || pairpeer){
++            static thread_local bool seen[2]={};
++            if(!seen[pairpeer]){
++                std::fprintf(stderr,"NS_PAIR %d %s entries=%d groups=%d\n",flags,pairpeer?"peer":"local",(int)cap_entries,(int)cap_groups);
++                seen[pairpeer]=true;
++            }
++        }
++        if (pair40 || (chain && cap_entries == cap_groups && cap_entries <= 30 && cap_entries % 10 == 0))
+             launch_dependent_smem<512>(sector_down<true>, grid, 0, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+         else if (chain)
+             launch_dependent_smem<512>(sector_down<false>, grid, 0, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
++        else if(pairpeer)
++            sector_down<true,true><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+         else if(ns_peer_mask&2)
+             sector_down<false,true><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+         else

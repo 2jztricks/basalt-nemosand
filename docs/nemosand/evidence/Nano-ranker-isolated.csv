@@ -1,0 +1,25 @@
+Prompt,Partition,Selector,Output IDs,Correct first of N-1,Three correct of N-3,First in 32 of N-1,Width-four verifier passes,Greedy perfect top-32 passes,Tree passes
+24,hold,stock,320,183,67,297,166,100,151
+25,hold,stock,320,177,47,287,166,106,152
+26,hold,stock,320,205,84,304,156,94,146
+27,hold,stock,320,186,42,282,168,108,163
+28,hold,stock,293,154,44,266,161,95,153
+29,hold,stock,320,259,139,316,127,86,125
+30,hold,stock,320,214,85,302,146,93,144
+31,hold,stock,320,192,47,298,160,100,158
+24,hold,equal,320,183,69,297,166,100,153
+25,hold,equal,320,183,46,287,161,106,155
+26,hold,equal,320,203,84,304,158,94,149
+27,hold,equal,320,184,42,282,175,108,166
+28,hold,equal,293,158,40,266,161,95,154
+29,hold,equal,320,255,144,316,125,86,121
+30,hold,equal,320,213,81,302,147,93,143
+31,hold,equal,320,191,47,298,159,100,154
+24,hold,prefix,320,182,68,297,168,100,153
+25,hold,prefix,320,184,45,287,160,106,156
+26,hold,prefix,320,203,83,304,159,94,148
+27,hold,prefix,320,187,40,282,172,108,166
+28,hold,prefix,293,159,42,266,159,95,153
+29,hold,prefix,320,255,140,316,127,86,118
+30,hold,prefix,320,211,80,302,147,93,145
+31,hold,prefix,320,193,53,298,158,100,155

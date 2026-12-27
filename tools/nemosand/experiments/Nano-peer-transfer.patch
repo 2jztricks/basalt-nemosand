@@ -1,0 +1,198 @@
+--- a/src/core/peer_experts_run.cpp
++++ b/src/core/peer_experts_run.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++extern thread_local int ns_peer_mask;
+ // src/core/peer_experts_run.cpp - peer experts: planning, launching and the fetched-expert path.
+ #include "peer_experts_internal.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+@@ -677,6 +679,23 @@
+                   "results", err);
+     }
+     const Meta dm(d_meta_, n_tok * k);
++    const bool pipe=ns_peer_mask && direct && !adapters_.tokens && L.gu_type==39 && L.d_type==39 && L.down_sectors && n_embd_==768 && n_ff_==4096;
++    if (ns_peer_mask && !pipe) {err="unsupported peer pipe";return false;}
++    const bool packed=pipe&&(ns_peer_mask&1);
++    const bool compact=pipe&&(ns_peer_mask&2);
++    const size_t offset=(dm.base_words*sizeof(uint32_t)+127)&~size_t(127);
++    const size_t size=offset+n_tok*864;
++    if(pipe){
++        static thread_local bool seen=false;
++        if(!seen) {std::fprintf(stderr,"NS peer shared=%d coalesced=%d\n",int(packed),int(compact));seen=true;}
++    }
++    if(packed) {
++        if(size>kMetaBytes) {err="peer plan capacity";return false;}
++        // x and its Q8 copy are published by the 5080 before the release signal.
++        auto* raw=reinterpret_cast<unsigned char*>(h_meta_)+offset;
++        std::memcpy(raw,x+n_tok*n_embd_,n_tok*864);
++        if(!ck(cudaMemcpyAsync(d_meta_,h_meta_,size,cudaMemcpyHostToDevice,s),"plan + q8",err))return false;
++    } else
+     if (!ck(cudaMemcpyAsync(d_x_, direct ? x : h_x_, (size_t) (n_tok * n_embd_) * sizeof(float), cudaMemcpyHostToDevice, s), "input", err) ||
+         !ck(cudaMemcpyAsync(d_meta_, h_meta_, dm.base_words * sizeof(uint32_t), cudaMemcpyHostToDevice, s), "plan", err))
+         return false;
+@@ -686,15 +705,17 @@
+         tile_experts(L, (int) n_expert_, dm, rows, d_q8_, d_scratch_, d_out_, s);
+         if (!add_adapters(L, true, d_meta_, n_tok * k, ids, k, rows, err)) return false;
+     } else {
+-        basalt::kernels::quantize_q8_1_rows(d_x_, n_tok, n_embd_, d_q8_, s, lead_fm_);
++        if (!packed) basalt::kernels::quantize_q8_1_rows(d_x_, n_tok, n_embd_, d_q8_, s, lead_fm_);
+         basalt::kernels::native_grouped_set_mma_hint(rows >= 2 * groups);   // several entries per expert
+         const bool dep_prev = basalt::kernels::native_grouped_set_dependents(false);
+-        basalt::kernels::native_expert_grouped(L, dm.ptr, dm.start, dm.count, dm.dst, dm.tok, groups, rows, d_q8_,
+-                                               d_scratch_, d_out_, s);
++        basalt::kernels::native_expert_grouped(L, dm.ptr, dm.start, dm.count, compact?dm.out_row:dm.dst, dm.tok, groups, rows,
++                                               packed?static_cast<void*>(static_cast<unsigned char*>(d_meta_)+offset):d_q8_,
++                                               d_scratch_, compact?out:d_out_, s);
+         basalt::kernels::native_grouped_set_dependents(dep_prev);
+         basalt::kernels::native_grouped_set_mma_hint(false);
+         if (!add_adapters(L, false, d_meta_, n_tok * k, ids, k, rows, err)) return false;
+     }
++    if(compact){launched_direct_=true;return true;}
+     if (direct) {   // the rows straight into the host `out` (zero-copy, coalesced float4 writes)
+         try {
+             basalt::kernels::scatter_rows_f32(d_out_, out, dm.out_row, rows, n_embd_, s);
+--- a/src/models/mistral5/model.cpp
++++ b/src/models/mistral5/model.cpp
+@@ -1,3 +1,6 @@
++#include <cstdlib>
++#include <sstream>
++#include <stdexcept>
+ // src/models/mistral5/model.cpp - loads a Mistral 5 pack: the dense weights to the main card, the embedding to mapped host
+ // memory, the context sized from what they leave, then the routed experts to core::ExpertTier, which keeps on the card as
+ // many as the rest of it holds and the others in RAM.
+@@ -703,6 +706,17 @@
+     if (layers == 29 && req.gpus.cards.size() == 2 && s.layer_weights.size()==29) {
+         for(int i=0;i<28;i++) s.layer_weights[i]*=i<5?1.56f:(i==7||i==11||i==15||i==19||i==23||i==26?1.08f:0.73f);
+         s.layer_weights[28]=1.91f;
++        if(const char* override_counts=std::getenv("NS_LAYER_COUNTS")){
++            std::istringstream input(override_counts);
++            int total=0;
++            for(int i=0;i<29;i++){
++                int n=0;
++                if(!(input>>n)||n<10||n>364)throw std::runtime_error("invalid layer counts");
++                total+=n;
++                s.layer_weights[i]=static_cast<float>(n);
++            }
++            if(total!=2929)throw std::runtime_error("invalid total layer counts");
++        }
+         basalt::log::info(s.area.c_str(),"NS warm layers active");
+     }
+     if (g.mtp_layers > 0 && layers == g.n_moe) {   // no drafter: the profile still ranks the drafter's layer too, which the tier drops
+--- a/src/models/mistral5/experts.cpp
++++ b/src/models/mistral5/experts.cpp
+@@ -1,3 +1,6 @@
++extern thread_local int ns_peer_mask;
++#include <cstdio>
++#include <cstdlib>
+ // src/models/mistral5/experts.cpp - see experts.hpp.
+ #include "models/mistral5/experts.hpp"
+ #include "models/mistral5/decode_copies.hpp"
+@@ -135,6 +138,9 @@
+             }
+             if (!any) continue;
+             std::string err;
++            static const int mode=[](){const char* mask=std::getenv("NS_PEER_PIPE");return mask?std::atoi(mask):0;}();
++            struct ClearMask { ~ClearMask(){ns_peer_mask=0;} } reset;
++            ns_peer_mask=(!peer_only && rows<=32 && layer>=0 && layer<28 && width==768 && k==10) ? mode : 0;
+             auto layout400=layout;
+             layout400.down_sectors=tier->fmt(layer).down_sectors;
+             if (!ps[c]->launch_layout(layer, layout400, x_m, ids_m, rows, k, kind.data(), err, out_m)) {
+@@ -337,6 +343,25 @@
+         int nu = 0;
+         const int32_t* ids = nullptr;
+         const size_t stride = log_stride(log_rows);
++        if (const char* path = std::getenv("NS_ROUTE_STATS")) {
++            static FILE* file=std::fopen(path,"wbx");
++            if (!file || n>320 || learn_layers!=28 || n_expert!=512 || k!=10) {
++                err="invalid route diagnostic layout"; return false;
++            }
++            uint16_t rec[4+28*320];
++            rec[0]=log_rows;rec[1]=learn_layers;rec[2]=k;rec[3]=0;
++            for(int l=0;l<learn_layers;l++) {
++                for(int i=0;i<n;++i) {
++                    const int e=h_log[(size_t)l*stride+i];
++                    if(e<0 || e>=n_expert) {err="invalid route diagnostic ID";return false;}
++                    const size_t j=(size_t)l*n_expert+e;
++                    rec[4+l*n+i]=e+(residency.on_card[j]?0:on_peer[j]?512:1024);
++                }
++            }
++            const size_t len=4+learn_layers*n;
++            if (std::fwrite(rec,2,len,file)!=len) {err="route write";return false;}
++        }
++
+         const bool ok = learn_layers_ordered(
+             learn_layers, layers_per_event, refill, wait_merge,
+             [&](int l) {
+--- a/src/kernels/cuda/iq_kernels.cu
++++ b/src/kernels/cuda/iq_kernels.cu
+@@ -50,6 +50,7 @@
+ #ifndef IQ_DEV_ONLY   // host side: another translation unit takes only the device code above
+ #include "mxfp4_resident.cuh"
+ #include "mx_mma.cuh"
++thread_local int ns_peer_mask=0;
+ namespace basalt::kernels {
+ #include "nvfp4_grouped_mma.cuh"
+ 
+@@ -647,6 +648,8 @@
+             launch_dependent_smem<512>(sector_down<true>, grid, 0, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+         else if (chain)
+             launch_dependent_smem<512>(sector_down<false>, grid, 0, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
++        else if(ns_peer_mask&2)
++            sector_down<false,true><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+         else
+             sector_down<false><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+         check("native_expert_grouped/sectors");
+--- a/src/kernels/cuda/mxfp4_sectors.cuh
++++ b/src/kernels/cuda/mxfp4_sectors.cuh
+@@ -14,7 +14,7 @@
+     // The resident path has already checked the [48,170] E8M0 range.
+     return __uint_as_float((static_cast<unsigned>(e) - 1u) << 23);
+ }
+-template <int N, bool Paired>
++template <int N, bool Paired, bool Compact>
+ __device__ __forceinline__ void sector_dot(const unsigned char* __restrict__ tile, const block_q8_1* __restrict__ hq,
+                                            const int* __restrict__ dst, float* __restrict__ out,
+                                            float* __restrict__ partial) {
+@@ -67,17 +67,25 @@
+         partial[n * 1024 + 512 + (r << 5) + (j ^ (r << 1))] = s[n][1];
+     }
+     __syncthreads();
++    __shared__ float column[Compact ? N*32 : 1];
+     const int warp = t >> 5, lane = t & 31;
+ #pragma unroll
+     for (int n = 0; n < N; n++) {
+ #pragma unroll
+         for (int a = 0; a < 2; a++) {
+             float v = warp_sum(partial[n * 1024 + a * 512 + (warp << 5) + (lane ^ (warp << 1))]);
+-            if (!lane) out[dst[n] * 768 + blockIdx.x * 32 + warp + 16 * a] = v;
++            if (!lane) {
++                if constexpr(Compact) column[n*32+warp+16*a]=v;
++                else out[dst[n] * 768 + blockIdx.x * 32 + warp + 16 * a] = v;
++            }
+         }
+     }
++    if constexpr(Compact) {
++        __syncthreads();
++        if(warp<N) out[dst[warp]*768+blockIdx.x*32+lane]=column[warp*32+lane];
++    }
+ }
+-template <bool Paired>
++template <bool Paired, bool Compact=false>
+ __global__ void __launch_bounds__(512, 2)
+     sector_down(const unsigned long long* __restrict__ grp_ptr, const int* __restrict__ start, const int* __restrict__ ng,
+                 const int* __restrict__ ent, const block_q8_1* __restrict__ hq, NativeExpertLayout L,
+@@ -98,11 +106,11 @@
+             mxfp4_cp_async_wait<0>();
+             __syncthreads();
+             if (end - e == 1)
+-                sector_dot<1, Paired>(tile, xs, ent + e, out, partial);
++                sector_dot<1, Paired, Compact>(tile, xs, ent + e, out, partial);
+             else if (end - e == 2)
+-                sector_dot<2, Paired>(tile, xs, ent + e, out, partial);
++                sector_dot<2, Paired, Compact>(tile, xs, ent + e, out, partial);
+             else
+-                sector_dot<3, Paired>(tile, xs, ent + e, out, partial);
++                sector_dot<3, Paired, Compact>(tile, xs, ent + e, out, partial);
+         }
+     }
+ }

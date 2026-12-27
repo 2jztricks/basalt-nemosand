@@ -1,0 +1,81 @@
+--- a/src/models/mistral5/prompt.cpp
++++ b/src/models/mistral5/prompt.cpp
+@@ -1,3 +1,12 @@
++#include <chrono>
++#include <cstdlib>
++#include <cstdio>
++namespace {
++inline double ns_us(){
++  using namespace std::chrono;
++  return duration<double, std::micro>(steady_clock::now().time_since_epoch()).count();
++}
++}
+ // src/models/mistral5/prompt.cpp - the prompt path's buffers, its borrowing from the tier, its products and the staging
+ // of the experts off the card (prompt.hpp).
+ #include "models/mistral5/prompt.hpp"
+@@ -614,9 +623,14 @@
+ bool PromptPath::end(cudaStream_t st, std::string& err) {
+     if (!began_) return true;
+     began_ = aged_ = false;
++    const auto t=ns_us();
+     cudaStreamSynchronize(st);
++    const auto a=ns_us();
+     free_all();
+-    return restore_tier(st, err, boundary_);
++    const auto b=ns_us();
++    const bool ok=restore_tier(st, err, boundary_);
++    std::fprintf(stderr,"NS_END wait_us=%.1f free_us=%.1f tier_us=%.1f boundary=%lld\n",a-t,b-a,ns_us()-b,(long long)boundary_);
++    return ok;
+ }
+ 
+ uint64_t PromptPath::held_bytes() const {
+--- a/src/core/expert_tier_plan.cpp
++++ b/src/core/expert_tier_plan.cpp
+@@ -1,3 +1,12 @@
++#include <chrono>
++#include <cstdlib>
++#include <cstdio>
++namespace {
++inline double ns_us(){
++  using namespace std::chrono;
++  return duration<double, std::micro>(steady_clock::now().time_since_epoch()).count();
++}
++}
+ // src/core/expert_tier_plan.cpp - the routed-expert tiers' sizing: the base and extra slots, what a prompt borrows and
+ // gives back, and the regrowth.
+ #include "basalt/core/expert_tier.hpp"
+@@ -300,8 +309,16 @@
+ }
+ 
+ bool ExpertTier::restore(bool ranked_too) {
++    const double t=ns_us();
+     restore_enqueue(ranked_too);
+-    return finish_bulk();
++    const double a=ns_us();
++    const auto n=bulk_pending_.size();
++    uint64_t bytes=0;
++    for (const BulkPending& b : bulk_pending_) bytes+=blob_bytes_at(b.layer,b.expert);
++    const double b=ns_us();
++    const bool ok=finish_bulk();
++    std::fprintf(stderr,"NS_BULK slots=%zu bytes=%llu enqueue_us=%.1f count_us=%.1f finish_us=%.1f\n",n,(unsigned long long)bytes,a-t,b-a,ns_us()-b);
++    return ok;
+ }
+ 
+ void ExpertTier::shrink() { shrink_ext(0); }
+@@ -759,8 +776,16 @@
+         const uint64_t keep = (v8_tier && token_ > 0) ? std::max(free_floor_, reclaim_room) : (reclaim_room + free_floor_);
+         const int64_t room = all ? lent : free_b > keep ? (int64_t) (free_b - keep) : 0;
+         std::string e;
++        const double map_start=ns_us();
+         const bool ok = cache_.grow(all ? INT64_MAX : mapped + room, e);
+         count_live();
++        // Leave the large cache unseeded only in a copies-only tier. The experts keep their RAM or peer homes.
++        const auto delta=cache_.mapped_bytes()-mapped;
++        const char* setting=std::getenv("NS_LAZY_HANDOFF");
++        const bool defer=ok && restore_lent && homes_.main==0 && !direct_vram_ssd_ &&
++                         delta>=(1ll<<30) && setting && std::atoi(setting)==1;
++        std::fprintf(stderr,"NS_REOPEN map_us=%.1f delta=%lld defer=%d\n",ns_us()-map_start,(long long)delta,(int)defer);
++        if (defer) restore_lent=false;
+         if (!ok || !all)
+             basalt::log::warn(s_.area.c_str(), "VRAM expert tier takes back %.2f of its %.2f GiB lent (%lld MiB free)%s%s",
+                               (double) (cache_.mapped_bytes() - mapped) / 1073741824.0, (double) lent / 1073741824.0, (long long) (free_b >> 20),

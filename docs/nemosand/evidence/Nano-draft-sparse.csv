@@ -1,0 +1,21 @@
+Experiment,Prompt,Seed,Generated tokens,Decode t/s,Wall seconds,Windows,Emitted per step,Step ms,Stop,Visible characters
+Live equivalent,conv,9125,1200,225.1,5.637,589,2.037,9.05,length,0
+Live equivalent,conv,9126,1200,205.8,5.985,681,1.762,8.562,length,0
+Live equivalent,prose,9125,1162,198.8,6.08,682,1.704,8.569,stop,4278
+Live equivalent,prose,9126,1080,201.0,5.522,630,1.714,8.529,stop,4221
+Reweighted cache,conv,9125,1200,216.5,5.85,627,1.914,8.841,length,0
+Reweighted cache,conv,9126,1200,218.3,5.637,661,1.815,8.315,length,0
+Reweighted cache,prose,9125,1200,205.7,6.066,703,1.707,8.298,length,4584
+Reweighted cache,prose,9126,1200,206.8,5.956,705,1.702,8.232,length,4200
+Always request three drafts,conv,9125,1200,197.4,6.381,593,2.024,10.251,length,0
+Always request three drafts,conv,9126,1200,197.5,6.234,607,1.977,10.009,length,0
+Always request three drafts,prose,9125,1200,190.7,6.515,660,1.818,9.534,length,4294
+Always request three drafts,prose,9126,1200,182.4,6.736,684,1.754,9.619,length,3530
+Sparse,conv,9125,1200,242.2,5.244,619,1.939,8.005,length,0
+Sparse,conv,9126,1200,235.0,5.267,655,1.832,7.797,length,0
+Sparse,prose,9125,1200,220.0,5.652,699,1.717,7.802,length,4582
+Sparse,prose,9126,1200,220.8,5.596,677,1.773,8.029,length,4590
+Sectors,conv,9125,1200,222.6,5.685,640,1.875,8.425,length,0
+Sectors,conv,9126,1200,240.8,5.144,614,1.954,8.116,length,0
+Sectors,prose,9125,1200,216.7,5.738,705,1.702,7.853,length,4325
+Sectors,prose,9126,1200,211.3,5.821,716,1.676,7.934,length,4720

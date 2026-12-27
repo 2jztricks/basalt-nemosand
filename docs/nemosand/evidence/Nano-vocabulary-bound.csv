@@ -1,0 +1,25 @@
+Sample,Vocabulary,Max width,Windows,Mean emissions,Modelled ms,Modelled t/s
+conv,unrestricted,4,256,4.0,2191.87,467.2
+conv,unrestricted,8,128,8.0,1650.3,620.5
+conv,unrestricted,16,64,16.0,1350.85,758.0
+conv,unrestricted,32,32,32.0,1164.35,879.5
+conv,unseen,4,266,3.85,2262.33,452.6
+conv,unseen,8,141,7.262,1735.98,589.9
+conv,unseen,16,79,12.962,1453.47,704.5
+conv,unseen,32,51,20.078,1294.48,791.1
+conv,static,4,276,3.71,2335.31,438.5
+conv,static,8,154,6.649,1831.77,559.0
+conv,static,16,92,11.13,1552.86,659.4
+conv,static,32,68,15.059,1418.29,722.0
+prose,unrestricted,4,256,4.0,2001.15,511.7
+prose,unrestricted,8,128,8.0,1476.99,693.3
+prose,unrestricted,16,64,16.0,1166.46,877.9
+prose,unrestricted,32,32,32.0,984.77,1039.8
+prose,unseen,4,274,3.737,2121.66,482.6
+prose,unseen,8,152,6.737,1623.91,630.6
+prose,unseen,16,90,11.378,1334.34,767.4
+prose,unseen,32,59,17.356,1185.96,863.4
+prose,static,4,287,3.568,2210.43,463.3
+prose,static,8,168,6.095,1728.63,592.4
+prose,static,16,112,9.143,1468.64,697.2
+prose,static,32,88,11.636,1357.25,754.5

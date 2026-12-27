@@ -155,6 +155,46 @@ void down_rows(const uint8_t* w0, size_t row_bytes, int n, const void* const* ac
     const int npairs = n / (2 * QK_MXFP4);
     TokPair512* tb = tok_buf();
     prep_tokens<NT>(y, npairs, tb);
+#ifdef BASALT_NEMOSAND_M4
+    if (n==768) {
+        // Match the half-warp's four integer groups per pair, then its float reductions.
+        const auto magnitudes=_mm512_broadcast_i32x4(_mm_abs_epi8(_mm_loadu_si128((const __m128i*)kvalues_mxfp4)));
+        const auto z=_mm512_setzero_si512();
+        for(int r=r0; r<r1; ++r){
+            const auto* w=(const block_mxfp4*)(w0+(size_t)r*row_bytes);
+            __m128 acc[NT][4];
+            for(int stage=0; stage<3; ++stage) {
+                for(int q=0; q<4; ++q) {
+                    const int ip=q+4*(stage==0?0:3-stage);
+                    __mmask64 neg;
+                    __m512i aw;
+                    __m512 ws;
+                    decode_pair(w+ip*2,magnitudes,neg,aw,ws);
+                    for(int t=0;t<NT;++t){
+                        const auto& a=tb[ip*NT+t];
+                        const auto sa=_mm512_mask_sub_epi8(a.a,neg,z,a.a);
+                        auto v=_mm512_dpbusd_epi32(z,aw,sa);
+                        v=_mm512_add_epi32(v,_mm512_shuffle_i32x4(v,v,0xb1));
+                        v=_mm512_add_epi32(v,_mm512_shuffle_epi32(v,(_MM_PERM_ENUM)0xb1));
+                        const auto scale=_mm512_mul_ps(ws,a.d);
+                        auto product=_mm512_mul_ps(_mm512_cvtepi32_ps(v),scale);
+                        const auto group=_mm512_castps512_ps128(_mm512_maskz_compress_ps(0x505,product));
+                        acc[t][q]=stage==0?group:_mm_add_ps(acc[t][q],group);
+                    }
+                }
+            }
+            for(int t=0;t<NT;++t){
+                const auto a=_mm_add_ps(acc[t][0],acc[t][2]);
+                const auto b=_mm_add_ps(acc[t][1],acc[t][3]);
+                auto c=_mm_add_ps(a,b);
+                c=_mm_add_ps(c,_mm_movehl_ps(c,c));
+                c=_mm_add_ss(c,_mm_shuffle_ps(c,c,0x55));
+                out[t][r]=_mm_cvtss_f32(c);
+            }
+        }
+        return;
+    }
+#endif  // BASALT_NEMOSAND_M4
     // R rows a pass (4 for up to 4 tokens, else 2), the next pass's rows prefetched (the last pass's re-touch its own)
     constexpr int R = NT <= 4 ? 4 : 2;
     const auto row = [&](int i) { return (const block_mxfp4*) (w0 + (size_t) i * row_bytes); };

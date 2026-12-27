@@ -1,0 +1,5 @@
+Prompt,Widths,Optimistic ms,Optimistic t/s,Free draft optimistic t/s
+conv,4,5721.47,296.78,312.42
+conv,1-4,5045.22,336.56,358.57
+prose,4,4408.11,267.01,282.27
+prose,1-4,3842.67,306.3,327.67

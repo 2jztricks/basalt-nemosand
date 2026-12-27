@@ -67,7 +67,14 @@ void prepare(const uint8_t* input, Plan& p) {
             const uint8_t* b = input + 34 * (2 * k + a);
             uint16_t d;
             std::memcpy(&d, b, sizeof d);
+#ifdef BASALT_NEMOSAND_M4
+            if (d == 0) {
+                for (int g=0;g<8;g++) p.terms[a][g][k]={0,0,0};
+                continue;
+            }
+#else
             if (d == 0) continue;
+#endif  // BASALT_NEMOSAND_M4
             if (d > 0x4400u) return;
             uint32_t adjust = std::bit_cast<uint32_t>(_mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(d)))) - (128u << 23);
             for (int g = 0; g < 8; ++g) {
@@ -76,7 +83,11 @@ void prepare(const uint8_t* input, Plan& p) {
                 // Missing halves may reread the other half, since their input is zero.
                 const unsigned off0 = k * 1024u + (unsigned((u & 65535u) == 0) << 9);
                 const unsigned off1 = k * 1024u + (unsigned((u >> 16) != 0) << 9);
+#ifdef BASALT_NEMOSAND_M4
+                p.terms[a][g][k] = {off0 | (off1 << 16), u, adjust};
+#else
                 p.terms[a][g][used[g]] = {off0 | (off1 << 16), u, adjust};
+#endif  // BASALT_NEMOSAND_M4
                 used[g] += u != 0;
             }
         }
@@ -123,6 +134,44 @@ void apply(const uint8_t* plane, const Plan& p, float* dst, int lo, int hi) {
         const auto order = _mm512_add_epi16(_mm512_set1_epi16(short(half * 16)),
             _mm512_setr_epi32(0x200000, 0x220002, 0x240004, 0x260006, 0x280008, 0x2a000a, 0x2c000c, 0x2e000e,
                               0x210001, 0x230003, 0x250005, 0x270007, 0x290009, 0x2b000b, 0x2d000d, 0x2f000f));
+#ifdef BASALT_NEMOSAND_M4
+        // Mimic the GPU's 32 logical lanes. Each sums four integer quartets
+        // before scaling, then the warp's xor reduction folds those lanes.
+        Pair sums[32];
+        const auto lut = _mm512_broadcast_i32x4(_mm_setr_epi8(0,1,2,3,4,6,8,12,0,-1,-2,-3,-4,-6,-8,-12));
+        const auto nibble = _mm512_set1_epi8(15);
+        for (int j=0;j<32;++j) {
+            const int start=j>>1, iq=(j&1)*2, a=start&1;
+            const auto* lane=tile+a*kParity;
+            __m512 s0=_mm512_setzero_ps(),s1=_mm512_setzero_ps();
+            for(int k=start>>1;k<64;k+=8) {
+                auto i0=_mm512_setzero_si512(),i1=_mm512_setzero_si512();
+                bool any=false;
+                for(int l=0;l<4;++l){
+                    const int g=iq+(l&1)+2*(l&2);
+                    const auto entry=p.terms[a][g][k];
+                    if(!entry.input) continue;
+                    any=true;
+                    const auto* w=lane+4096+64*g;
+                    const auto low=_mm512_load_si512(w+(entry.index&65535u));
+                    const auto high=_mm512_load_si512(w+(entry.index>>16));
+                    const auto q=_mm512_permutex2var_epi16(low,order,high);
+                    const auto x=_mm512_set1_epi32((int)entry.input);
+                    i0=_mm512_dpbusd_epi32(i0,x,_mm512_shuffle_epi8(lut,_mm512_and_si512(q,nibble)));
+                    i1=_mm512_dpbusd_epi32(i1,x,_mm512_shuffle_epi8(lut,_mm512_and_si512(_mm512_srli_epi16(q,4),nibble)));
+                }
+                if(!any) continue;
+                const auto adj=_mm512_set1_epi32((int)p.terms[a][0][k].adjust);
+                const auto* ex=reinterpret_cast<const __m128i*>(lane+k*64+32*half);
+                const auto scale=[&](int i){return _mm512_castsi512_ps(_mm512_add_epi32(_mm512_slli_epi32(_mm512_cvtepu8_epi32(_mm_load_si128(ex+i)),23),adj));};
+                s0=_mm512_fmadd_ps(scale(0),_mm512_cvtepi32_ps(i0),s0);
+                s1=_mm512_fmadd_ps(scale(1),_mm512_cvtepi32_ps(i1),s1);
+            }
+            sums[j]={s0,s1};
+        }
+        for(int d=16;d;d>>=1)
+            for(int i=0;i<d;++i) sums[i]=plus(sums[i],sums[i+d]);
+#else
         Pair sums[8];
         for (int g = 0; g < 8; ++g) {
             Pair a = product(tile, p.terms[0][g], p.used[0][g], g, half, order);
@@ -131,6 +180,7 @@ void apply(const uint8_t* plane, const Plan& p, float* dst, int lo, int hi) {
         }
         for (int d = 4; d; d >>= 1)
             for (int i = 0; i < d; ++i) sums[i] = plus(sums[i], sums[i + d]);
+#endif  // BASALT_NEMOSAND_M4
         if (r >= lo && r + 32 <= hi) {
             _mm512_storeu_ps(dst + r, sums[0].a);
             _mm512_storeu_ps(dst + r + 16, sums[0].b);

@@ -1,0 +1,13 @@
+Stream,MTP,Condition,Valid anchors with first three correct,Both 4 and 5 in top32,Both selected,4 rows passes,4 rows free draft modeled t/s,4 rows ms available per pass at 800,6 rows passes,6 rows free draft modeled t/s,6 rows ms available per pass at 800,8 rows passes,8 rows free draft modeled t/s,8 rows ms available per pass at 800
+conv,stock,Native,426,,131,738,314.52,2.876,700,278.42,3.0321,692,251.35,3.0672
+conv,stock,Masked,426,333,170,738,314.52,2.876,697,279.62,3.0452,686,253.55,3.094
+conv,stock,Inserted,426,311,95,738,314.52,2.876,714,272.96,2.9727,708,245.67,2.9979
+conv,crown,Native,452,,198,744,311.99,2.8528,690,282.46,3.0761,666,261.16,3.1869
+conv,crown,Masked,452,359,167,744,311.99,2.8528,696,280.02,3.0496,684,254.29,3.1031
+conv,crown,Inserted,452,330,99,744,311.99,2.8528,709,274.89,2.9937,701,248.12,3.0278
+prose,stock,Native,136,,9,598,281.54,2.4603,586,248.95,2.5107,586,222.35,2.5107
+prose,stock,Masked,136,74,29,598,281.54,2.4603,584,249.8,2.5193,579,225.03,2.541
+prose,stock,Inserted,136,66,13,598,281.54,2.4603,593,246.01,2.481,592,220.09,2.4852
+prose,crown,Native,197,,64,548,307.23,2.6848,530,275.25,2.7759,522,249.61,2.8185
+prose,crown,Masked,197,110,52,548,307.23,2.6848,529,275.77,2.7812,524,248.65,2.8077
+prose,crown,Inserted,197,103,23,548,307.23,2.6848,541,269.65,2.7195,537,242.63,2.7398

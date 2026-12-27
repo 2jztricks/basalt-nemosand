@@ -1,0 +1,21 @@
+Sample,Rows,Mean max prob T=.6 top256,Estimated tokens per step,Modelled t/s zero draft cost,Emissions needed at 800,Constant acceptance needed at 800
+conv,1,0.8482,1.0,165.7,4.828,infeasible
+conv,4,0.8482,3.146,367.5,6.85,infeasible
+conv,8,0.8482,4.718,365.9,10.314,infeasible
+conv,12,0.8482,5.522,326.5,13.527,infeasible
+conv,16,0.8482,5.941,281.5,16.886,infeasible
+conv,20,0.8482,6.175,244.1,20.236,infeasible
+conv,24,0.8482,6.347,221.9,22.882,0.995826
+conv,28,0.8482,6.432,195.9,26.262,0.99521
+conv,32,0.8482,6.478,178.0,29.109,0.993804
+conv,adaptive,0.8482,4.6,420.9,,
+prose,1,0.8564,1.0,167.2,4.785,infeasible
+prose,4,0.8564,3.197,408.9,6.254,infeasible
+prose,8,0.8564,4.896,424.3,9.231,infeasible
+prose,12,0.8564,5.787,383.8,12.063,infeasible
+prose,16,0.8564,6.28,344.5,14.581,0.98747
+prose,20,0.8564,6.539,296.8,17.625,0.98646
+prose,24,0.8564,6.706,264.3,20.302,0.98509
+prose,28,0.8564,6.802,241.0,22.582,0.983542
+prose,32,0.8564,6.858,222.9,24.619,0.982373
+prose,adaptive,0.8564,4.882,473.4,,

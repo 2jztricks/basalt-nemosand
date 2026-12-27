@@ -1,3 +1,6 @@
+#ifdef BASALT_NEMOSAND_M4
+#include <cstdlib>
+#endif  // BASALT_NEMOSAND_M4
 // src/models/mistral5/session_forward.cpp - a Mistral 5 session's forward: a call's staging, the window's graph, the
 // blocks' launches and the draw.
 #include "models/mistral5/session_internal.hpp"
@@ -20,7 +23,19 @@
 #include <cmath>
 #include <utility>
 
+#ifdef BASALT_NEMOSAND_M4
+namespace basalt::kernels {void ns_gdp_product(const uint8_t*,const void*,float*,int,void*);}
 namespace basalt::models::mistral5 {
+static int mk_mode() {
+    static const int mode=[](){const char* v=std::getenv("NS_MK_MASK");return v?std::atoi(v):0;}();
+    return mode;
+}
+void ns_stage(const std::vector<int32_t>&,const int32_t*,int64_t,int,int,cudaStream_t);
+void ns_apply(float*,int,int,float,cudaStream_t);
+
+#else
+namespace basalt::models::mistral5 {
+#endif  // BASALT_NEMOSAND_M4
 namespace bk = basalt::kernels;
 
 // A call's tokens and positions (pos0..) to the card.
@@ -52,6 +67,10 @@ bool Session::check(std::string& err) {
 bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead) {
     TierExperts* ex = m_.experts();
     if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) return false;
+#ifdef BASALT_NEMOSAND_M4
+    if (embeds) {err="M4 text only";return false;}
+    ns_stage(hist_,tokens,pos0,0,rows,stream_);
+#endif  // BASALT_NEMOSAND_M4
     stage(w_, tokens, rows, pos0);
     const int64_t keys = keys_of(pos0 + rows - 1);
     bool ok = true;
@@ -141,6 +160,9 @@ void Session::mx8(Work& w, const Mx8& m, const float* x, int rows, float* y) {
         return;
     if (m.paired) {
         if (rows > 32) throw std::runtime_error("mistral5 decode: paired MXFP8 weight exceeds 32 rows");
+#ifdef BASALT_NEMOSAND_M4
+        if(m.K==3072 && m.rows==18432){bk::ns_gdp_product(m.w,w.xq,y,rows,stream_);return;}
+#endif  // BASALT_NEMOSAND_M4
         bk::native_mxfp8_paired_mmvq(m.w, w.xq, y, (int) m.K, rows, stream_);
         return;
     }
@@ -492,12 +514,22 @@ void Session::moe_start(Work& w, const MoeWeights& mw, const float* x, int rows,
 // `warm`: the next block's first matrix, pulled into L2 while the merge waits on the host.
 void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, float* out, const Mx8* warm) {
     const int E = g_.n_embd, LT = g_.n_latent, k = g_.n_used;
+#ifdef BASALT_NEMOSAND_M4
+    const bool fused = (mk_mode()&2) && !w.prompt_rows(rows) && rows<=4 && ring && k==10 && LT==768 && m_.experts()->off_card();
+    if (!w.prompt_rows(rows) && ring && m_.experts()->off_card())
+        m_.experts()->merge(mw.layer, rows, w.ex_rows, stream_, warm ? warm->w : nullptr,
+                            warm ? (size_t) warm->rows * (size_t) (warm->K / 128) * 132 : 0, w.rw, mw.lat_norm, g_.rms_eps, fused?w.latn:nullptr);
+    else if (!w.prompt_rows(rows) && m_.experts()->off_card() && m_.experts()->peer())
+        m_.experts()->merge_peer(mw.layer, rows, w.ids, w.ex_rows, stream_);
+    if (!fused) latent_combine(w.ex_rows, w.rw, rows, k, LT, mw.lat_norm, g_.rms_eps, w.latn, stream_);
+#else
     if (!w.prompt_rows(rows) && ring && m_.experts()->off_card())
         m_.experts()->merge(mw.layer, rows, w.ex_rows, stream_, warm ? warm->w : nullptr,
                             warm ? (size_t) warm->rows * (size_t) (warm->K / 128) * 132 : 0);
     else if (!w.prompt_rows(rows) && m_.experts()->off_card() && m_.experts()->peer())
         m_.experts()->merge_peer(mw.layer, rows, w.ids, w.ex_rows, stream_);
     latent_combine(w.ex_rows, w.rw, rows, k, LT, mw.lat_norm, g_.rms_eps, w.latn, stream_);
+#endif  // BASALT_NEMOSAND_M4
     bf16(w, mw.lat_up.w, E, LT, w.latn, rows, out, E);
     adapt(w, {{At::LatUp, out}}, E, w.latn, rows, w.ad_zr);
     adapt(w, {{At::LatUpAfter, out}}, E, out, rows, w.ad_zr);
@@ -643,6 +675,13 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         if (progress) progress(bi);
         const BlockWeights& b = blocks[bi];
         if (m_.adapters()) layer_ = b.b.mixer;
+#ifdef BASALT_NEMOSAND_M4
+        if (b.b.mixer==1 && b.b.kind!=Kind::Mlp) {
+            if(join_pending_) { cudaStreamWaitEvent(stream_,join_ev_,0);join_pending_=false; }
+            if(pend.write) step({}, {}, 0);
+            ns_apply(w.streams,rows,E,eps,stream_);
+        }
+#endif  // BASALT_NEMOSAND_M4
         if (b.b.kind == Kind::Mlp) {
             ffn(b, b.up, b.down, [] {});
             pend = {w.upd, nullptr, b.ffn.write, b.ffn.retain};
@@ -651,7 +690,12 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         }
         // After sparse attention the card's experts can finish before the shared MLP. Collect
         // and project the routed rows on their own stream while the mixer writes its update.
+#ifdef BASALT_NEMOSAND_M4
+        const bool overlap = fork && b.moe.layer >= 0 && (b.b.kind == Kind::Sdsa ||
+            (b.b.kind==Kind::Gdp && rows<=4 && (mk_mode()&1) && !m_.adapters() && w.latn!=w.xf));
+#else
         const bool overlap = fork && b.moe.layer >= 0 && b.b.kind == Kind::Sdsa;
+#endif  // BASALT_NEMOSAND_M4
         const auto finish = [&] {
             Mx8 warm;
             if (bi + 1 < blocks.size()) {

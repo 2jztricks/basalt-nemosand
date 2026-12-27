@@ -1,0 +1,7 @@
+Task,Mode,Tokens,t/s,Windows,Applied,Staged,Wait ms,Install ms,Plan ms,Submit ms,Block ms,Decode ms,Same output,Same placement
+conv,blocking,1200,182.86,726,2304.0,2368.0,0.01,17.023,9.238,3.149,274.835,6562.5,True,True
+conv,overlap,1200,191.72,654,2304.0,2368.0,0.011,17.027,9.058,3.141,0.007,6259.2,True,True
+prose,blocking,1042,203.36,581,1984.0,2048.0,0.007,14.666,6.834,2.761,237.658,5123.9,True,True
+prose,overlap,1042,202.11,609,1984.0,2048.0,0.007,14.64,6.566,2.699,0.006,5155.7,True,True
+struct,blocking,6627,674.21,453,12673.0,12737.0,0.055,92.769,40.803,16.358,1478.815,9829.3,True,True
+struct,overlap,6627,667.57,466,12673.0,12737.0,0.078,93.69,39.431,16.686,0.039,9927.0,True,True

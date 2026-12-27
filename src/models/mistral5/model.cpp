@@ -1,3 +1,9 @@
+#ifdef BASALT_NEMOSAND_M4
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
+#include <stdexcept>
+#endif  // BASALT_NEMOSAND_M4
 // src/models/mistral5/model.cpp - loads a Mistral 5 pack: the dense weights to the main card, the embedding to mapped host
 // memory, the context sized from what they leave, then the routed experts to core::ExpertTier, which keeps on the card as
 // many as the rest of it holds and the others in RAM.
@@ -37,6 +43,9 @@
 #include <cstdio>
 #include <iterator>
 
+#ifdef BASALT_NEMOSAND_M4
+namespace basalt::kernels {bool ns_gdp_pairs(uint8_t*,int,void*,size_t,bool&);}
+#endif  // BASALT_NEMOSAND_M4
 namespace basalt::models::mistral5 {
 namespace {
 
@@ -700,6 +709,24 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     s.lead_copies = true;
     if (layers == (int) std::size(kLayerSlotWeights) || layers == (int) std::size(kLayerSlotWeights) - 1)   // the drafter's block last
         s.layer_weights.assign(std::begin(kLayerSlotWeights), std::begin(kLayerSlotWeights) + layers);
+#ifdef BASALT_NEMOSAND_M4
+    if (layers == 29 && req.gpus.cards.size() == 2 && s.layer_weights.size()==29) {
+        for(int i=0;i<28;i++) s.layer_weights[i]*=i<5?1.56f:(i==7||i==11||i==15||i==19||i==23||i==26?1.08f:0.73f);
+        s.layer_weights[28]=1.91f;
+        if(const char* override_counts=std::getenv("NS_LAYER_COUNTS")){
+            std::istringstream input(override_counts);
+            int total=0;
+            for(int i=0;i<29;i++){
+                int n=0;
+                if(!(input>>n)||n<10||n>364)throw std::runtime_error("invalid layer counts");
+                total+=n;
+                s.layer_weights[i]=static_cast<float>(n);
+            }
+            if(total!=2929)throw std::runtime_error("invalid total layer counts");
+        }
+        basalt::log::info(s.area.c_str(),"NS warm layers active");
+    }
+#endif  // BASALT_NEMOSAND_M4
     if (g.mtp_layers > 0 && layers == g.n_moe) {   // no drafter: the profile still ranks the drafter's layer too, which the tier drops
         s.profile_layers = g.n_moe + 1;
         s.profile_layer_lo = 0;
@@ -712,7 +739,11 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     }
     s.sparse_down = true;
     // The final layer is the drafter. Its weights keep the pack layout.
+#ifdef BASALT_NEMOSAND_M4
+    if (slots_ == 1 && mtp_ && req.gpus.cards.size() <= 2 && g.n_moe == 28 && layers == g.n_moe + 1 &&
+#else
     if (slots_ == 1 && mtp_ && req.gpus.cards.size() <= 1 && g.n_moe == 28 && layers == g.n_moe + 1 &&
+#endif  // BASALT_NEMOSAND_M4
         g.n_expert == 512 && g.n_used == 10 && (req.expert_cache <= 0 || req.diag_tier_frozen))
         s.mxfp4_sector_layers = g.n_moe;
     if (cudaHostAlloc((void**) &tier_rows_, (size_t) window_rows() * g.n_used * g.n_latent * sizeof(float),
@@ -734,7 +765,13 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
 bool Mistral5Model::pack_paired_downs(int rank, std::string& err) {
     if (slots_ > 1) return true;   // batch windows can exceed 32 rows; keep paired layout for solo windows
     namespace mx = basalt::prefill::mxfp8;
+#ifdef BASALT_NEMOSAND_M4
+    const bool pack_gdp=!tp2_ && rank==0 && std::getenv("NS_DENSE") && std::atoi(std::getenv("NS_DENSE"))==1;
+    auto fits = [pack_gdp](const Mx8& m) {
+        if(pack_gdp && m.w && m.rows==18432 && m.K==3072)return mx::dense_paired_shape_fits(m.K,m.rows,m.w);
+#else
     auto fits = [](const Mx8& m) {
+#endif  // BASALT_NEMOSAND_M4
         if (!m.w || m.rows != 3072 || (m.K != 2048 && m.K != 4096 && m.K != 6144 && m.K != 12288)) return false;
         return mx::dense_paired_shape_fits(m.K, m.rows, m.w);
     };
@@ -743,6 +780,9 @@ bool Mistral5Model::pack_paired_downs(int rank, std::string& err) {
         if (fits(m)) max_b = std::max(max_b, mx8_bytes(m.rows, m.K));
     };
     for (const BlockWeights& b : blocks_[rank]) {
+#ifdef BASALT_NEMOSAND_M4
+        if(pack_gdp && b.b.kind==Kind::Gdp)check_m(b.gdp.in);
+#endif  // BASALT_NEMOSAND_M4
         if (b.b.kind == Kind::Mlp) check_m(b.down);
         if (b.moe.layer >= 0) check_m(b.moe.sh_down);
     }
@@ -759,6 +799,16 @@ bool Mistral5Model::pack_paired_downs(int rank, std::string& err) {
     auto pack_m = [&](Mx8& m) {
         if (!ok || !fits(m)) return;
         bool packed = false;
+#ifdef BASALT_NEMOSAND_M4
+        if (m.rows==18432 && m.K==3072) {
+            if(!kernels::ns_gdp_pairs(const_cast<uint8_t*>(m.w),3072,scr,sb,packed)){
+                err="paired GDP pack failed";ok=false;return;
+            }
+            m.paired=packed;
+            if(packed) std::fprintf(stderr,"NS_DENSE GDP 3072x18432 paired\n");
+            return;
+        }
+#endif  // BASALT_NEMOSAND_M4
         if (!kernels::native_mxfp8_pairs(const_cast<uint8_t*>(m.w), (int) m.K, scr, sb, packed)) {
             err = "paired MXFP8 down pack failed";
             ok = false;
@@ -767,6 +817,9 @@ bool Mistral5Model::pack_paired_downs(int rank, std::string& err) {
         m.paired = packed;
     };
     for (BlockWeights& b : blocks_[rank]) {
+#ifdef BASALT_NEMOSAND_M4
+        if(pack_gdp && b.b.kind==Kind::Gdp)pack_m(b.gdp.in);
+#endif  // BASALT_NEMOSAND_M4
         if (b.b.kind == Kind::Mlp) pack_m(b.down);
         if (b.moe.layer >= 0) pack_m(b.moe.sh_down);
     }

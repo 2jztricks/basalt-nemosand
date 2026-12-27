@@ -1,0 +1,17 @@
+Passage,Model,Width,First matching,3 matching,7 matching,All anchor mean outputs,Replay passes,Emissions/step,Projection free drafter t/s,Max ms/pass at 800,Mean target mass for 1st proposal
+conv,Native Basalt recorded,4,561,153,,2.001,538,1.875,219.05,2.344,0.5688
+conv,DFlash2,4,598,187,,2.113,524,1.926,224.9,2.407,0.6068
+conv,DFlash2,8,598,187,12,2.313,498,2.026,157.15,2.533,0.6068
+conv,verified-stock,4,588,165,,2.059,522,1.933,225.76,2.416,0.5908
+conv,verified-crown,4,581,154,,2.038,520,1.94,226.63,2.425,0.5888
+conv,verified-crown,8,581,154,15,2.208,494,2.043,158.42,2.553,0.5888
+conv,nofusion,4,558,140,,1.977,539,1.872,218.64,2.34,0.5659
+conv,nofusion,8,558,140,5,2.089,516,1.955,151.67,2.444,0.5659
+prose,Native Basalt recorded,4,501,69,,1.765,581,1.737,222.16,2.171,0.5027
+prose,DFlash2,4,549,107,,1.899,543,1.858,237.71,2.323,0.5431
+prose,DFlash2,8,549,107,0,1.956,528,1.911,165.61,2.389,0.5431
+prose,verified-stock,4,552,88,,1.866,549,1.838,235.11,2.297,0.5479
+prose,verified-crown,4,546,113,,1.916,533,1.893,242.17,2.366,0.5512
+prose,verified-crown,8,546,113,2,1.978,518,1.948,168.81,2.435,0.5512
+prose,nofusion,4,540,90,,1.862,549,1.838,235.11,2.297,0.538
+prose,nofusion,8,540,90,1,1.906,541,1.865,161.63,2.331,0.538

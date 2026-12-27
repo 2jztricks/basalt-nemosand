@@ -1,0 +1,17 @@
+Task,Method,Width,Selected,Local extra matches,Extra verification estimate ms,Residual budget ms,Isolated frozen-window estimate t/s
+conv,sibling first,2,58,16,34.149,27.183,261.96
+conv,sibling first,3,82,20,64.332,12.332,261.37
+conv,sibling first,4,4,2,0,7.666,261.18
+conv,sibling best,2,58,16,34.149,27.183,261.96
+conv,sibling best,3,127,29,99.637,11.527,261.33
+conv,sibling best,4,6,3,0,11.5,261.34
+conv,suffix 4,3,8,2,11.802,-4.135,260.71
+conv,suffix 6,3,0,0,0.0,0.0,260.88
+prose,sibling first,2,72,22,26.202,64.628,245.41
+prose,sibling first,3,45,9,25.715,11.442,242.78
+prose,sibling first,4,5,1,0,4.129,242.42
+prose,sibling best,2,72,22,26.202,64.628,245.41
+prose,sibling best,3,84,17,48.002,22.185,243.31
+prose,sibling best,4,5,1,0,4.129,242.42
+prose,suffix 4,3,5,4,5.888,10.626,242.74
+prose,suffix 6,3,0,0,0.0,0.0,242.21

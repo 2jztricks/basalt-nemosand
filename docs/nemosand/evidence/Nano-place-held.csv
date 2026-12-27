@@ -1,0 +1,13 @@
+Setup,Prompt,IDs equal,Window ms,t/s from window timers,Score records equal
+Standard,Greek,256,1245.9,205.47,512
+Standard,Printing,256,1103.7,231.95,512
+Standard,TypeScript,256,1069.04,239.47,512
+Standard,Travel,256,1205.52,212.36,512
+Ranked,Greek,256,1269.4,201.67,512
+Ranked,Printing,256,1093.21,234.17,512
+Ranked,TypeScript,256,1054.85,242.69,512
+Ranked,Travel,256,1254.88,204.0,512
+5080 first,Greek,256,1220.51,209.75,512
+5080 first,Printing,256,1097.47,233.26,512
+5080 first,TypeScript,256,1050.67,243.65,512
+5080 first,Travel,256,1276.76,200.51,512

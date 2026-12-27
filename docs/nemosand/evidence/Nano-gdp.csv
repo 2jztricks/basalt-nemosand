@@ -1,0 +1,9 @@
+Setting,Sequence,Stream,Generated,Elapsed decode ms,t/s,Windows,Matched reference,Mean verification ms,Mean other ms,Verified tokens per pass,Mean width,Lookup windows,Mean width 3 neural verify ms,Mean width 4 neural verify ms,Fresh prompt count,Reused count,Run
+Original,0,conv,1698,6496.9,261.36,793,True,7.3635,0.8293,2.1412,3.325,14,7.0377,7.8486,39,0,b0-a
+Original,1,prose,1177,4823.0,244.04,661,True,6.557,0.7395,1.7806,2.705,2,6.626,7.2631,22,0,b0-a
+Original,2,prose,1177,4569.4,257.58,643,True,6.3675,0.7389,1.8305,2.768,1,6.3468,7.241,22,0,b0-a
+Original,3,conv,1698,6372.3,266.47,800,True,7.1556,0.8098,2.1225,3.212,11,6.9743,7.5773,39,0,b0-a
+GPU cluster,0,conv,1698,6659.2,254.99,801,True,7.4983,0.8154,2.1199,3.368,21,7.1497,7.9681,39,0,b1-a
+GPU cluster,1,prose,1177,4863.1,242.03,662,True,6.6085,0.7375,1.7779,2.681,4,6.6896,7.396,22,0,b1-a
+GPU cluster,2,prose,1177,4589.3,256.47,648,True,6.3503,0.7319,1.8164,2.738,4,6.4147,6.8997,22,0,b1-a
+GPU cluster,3,conv,1698,6383.5,266.0,799,True,7.1766,0.8128,2.1252,3.234,13,6.8954,7.6134,39,0,b1-a

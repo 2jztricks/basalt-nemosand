@@ -1,0 +1,10 @@
+Prompt,Retokenized length,Ideal copy windows,Perfect three drafts + ideal copy windows,Hybrid tokens/window,Required mean ms/window for 800
+conv-7101,1198,610,233,5.14,6.43
+conv-7102,1199,530,221,5.43,6.78
+conv-7103,1198,624,239,5.01,6.27
+prose-7101,1198,657,245,4.89,6.11
+prose-7102,1198,679,246,4.87,6.09
+prose-7103,1198,654,240,4.99,6.24
+struct-7101,7446,1102,832,8.95,11.19
+struct-7102,7462,1116,836,8.93,11.16
+struct-7103,7662,1118,836,9.17,11.46

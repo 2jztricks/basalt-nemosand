@@ -1,0 +1,17 @@
+Sample,Proxy draft,Mean overlap,Width,Emissions,Modelled t/s free draft,Time budget per draft at 800 ms
+conv,second live,0.974161,24,17.796,622.2,-6.357
+conv,second live,0.974161,28,19.782,602.6,-8.1
+conv,second live,0.974161,32,21.506,591.0,-9.507
+conv,second live,0.974161,adaptive,15.556,667.9,-3.846
+prose,second live,0.977144,24,18.387,724.5,-2.395
+prose,second live,0.977144,28,20.451,724.5,-2.664
+prose,second live,0.977144,32,22.495,731.0,-2.654
+prose,second live,0.977144,adaptive,18.148,788.2,-0.34
+conv,sector 32,0.975403,24,18.047,630.9,-6.046
+conv,sector 32,0.975403,28,20.061,611.1,-7.751
+conv,sector 32,0.975403,32,21.969,603.8,-8.923
+conv,sector 32,0.975403,adaptive,16.253,672.7,-3.845
+prose,sector 32,0.977871,24,18.582,732.2,-2.151
+prose,sector 32,0.977871,28,20.719,734.0,-2.329
+prose,sector 32,0.977871,32,22.728,738.6,-2.362
+prose,sector 32,0.977871,adaptive,18.149,788.3,-0.337

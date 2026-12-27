@@ -1,0 +1,5 @@
+Mode,Run,Tier lookups,Main %,Peer %,CPU %,CPU MB,CPU ms,CPU GB/s,Host wait peer ms
+Original,b0-a,1739598,38.0,56.3,5.7,348569,4746.6,73.4,4156.0
+Original,b0-b,1736542,38.4,55.9,5.7,347974,4732.8,73.5,4151.7
+Skip index query,b1-a,1732045,38.1,56.2,5.7,348449,4746.0,73.4,4141.3
+Skip index query,b1-b,1745401,38.2,56.0,5.8,351697,4786.0,73.5,4158.7

@@ -1,0 +1,10 @@
+Workload,Mode,Tokens,t/s,Offloaded RAM %,Tokens/step,ms/step,Exact raw match to original frozen,First raw difference,Answer tokens incl EOS,Same complete answer IDs as original frozen
+conv,freeze-a,1200,164.45,28.06,1.594,9.691,True,,0,insufficient
+conv,auto-a,1200,221.61,6.93,1.835,8.28,False,72,0,insufficient
+conv,freeze-learned,1200,180.35,26.31,1.765,9.785,False,53,332,insufficient
+prose,freeze-a,1051,209.02,19.18,1.655,7.919,True,,847,True
+prose,auto-a,1200,232.68,4.84,1.76,7.562,False,152,748,insufficient
+prose,freeze-learned,1047,198.55,20.69,1.681,8.464,False,49,741,False
+struct,freeze-a,7449,323.72,46.5,15.682,48.444,True,,6460,True
+struct,auto-a,7665,889.62,4.63,14.6,16.411,False,40,6460,True
+struct,freeze-learned,7257,534.62,27.3,15.473,28.943,False,75,6261,False

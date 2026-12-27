@@ -76,7 +76,11 @@ public:
     /// After the card's own pairs: the host's rows of layer l into `out` (row r * k + slot); then the event if l ends a group. While
     /// it waits on the host, `warm_bytes` at `warm` (the next weights the window reads) come into L2.
     void merge(int l, int rows, float* out, cudaStream_t stream, const void* warm = nullptr,
+#ifdef BASALT_NEMOSAND_M4
+               size_t warm_bytes = 0, const float* weights=nullptr, const float* norm=nullptr, float eps=0, float* dst=nullptr);
+#else
                size_t warm_bytes = 0);
+#endif  // BASALT_NEMOSAND_M4
     /// Once the window is launched: the window before's choices through the tier's lookups and promotions, then each
     /// layer's queued copies go out behind its group's event.
     void issue_copies();

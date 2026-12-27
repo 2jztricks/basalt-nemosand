@@ -1,0 +1,4 @@
+Seed,Generated,Windows,Attempted rows,Decode ms,t/s,All rows accepted t/s at fixed window mix,Perfect acceptance + free draft t/s,Extra rows per step needed at current time,Perfect acceptance + free draft required verify speedup
+9125,5379,2306,7755,21477.8,250.4,361.1,396.8,4.09,2.02
+9126,3137,1595,4649,14267.4,219.9,325.8,358.5,4.24,2.23
+9127,1908,965,2768,8481.4,225.0,326.4,358.6,4.16,2.23

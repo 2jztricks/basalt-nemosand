@@ -1,0 +1,3 @@
+Prompt,Baseline repeat matches,Prefetch repeat matches,Cross first matches,Cross second matches,Positions per comparison
+conv,993,991,989,998,1024
+prose,1004,1004,1002,1011,1024

@@ -106,7 +106,11 @@ void Session::stage_row_kv(int slot, bool mtp) {
 }
 
 // On the leader: every row through the blocks (launches only), each segment's state its own session's.
+#ifdef BASALT_NEMOSAND_M4
+bool Session::batch_forward(const model::BatchView& v, std::string& err) { err="M4 single session only";return false;
+#else
 bool Session::batch_forward(const model::BatchView& v, std::string& err) {
+#endif  // BASALT_NEMOSAND_M4
     Work& w = m_.batch().w;
     try {
         const bk::PdlScope pdl(true, true);   // the window's kernels launch in the shadow of the ones before them

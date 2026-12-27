@@ -1,0 +1,7 @@
+Mode,Case,Tokens,Decode ms,Generated t/s,Windows,Matched single-row choices,Differing,First different index,Thinking tokens incl markers,Thinking differences,Visible differences incl EOS,Correct objects
+freeze-a,conv,1200,7297.0,164.45,753,1200,0,,1200,0,0,
+freeze-a,prose,1051,5028.3,209.02,635,1051,0,,204,0,0,
+freeze-a,struct,7449,23010.8,323.72,475,7449,0,,989,0,0,200
+auto-a,conv,1200,5414.9,221.61,654,1169,31,76,1200,31,0,
+auto-a,prose,1200,5157.3,232.68,682,1177,23,152,452,8,15,
+auto-a,struct,7665,8616.0,889.62,525,7662,3,40,1205,3,0,200

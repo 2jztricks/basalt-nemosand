@@ -1,0 +1,21 @@
+Placement,Sample,Width,Visit,Verification rows/s all windows,Verification rows/s excluding first window,Matches vs single row,Matches vs first 32,Mean ms/window,Required outputs/window for 800,Wall time seconds
+learned-fixed,conv,32,first,504.9,500.0,1024,1024,63.38,50.71,2.1
+learned-fixed,prose,32,first,1010.6,1013.5,1024,1024,31.66,25.33,1.07
+learned-fixed,conv,4,first,262.8,262.6,1024,1024,15.22,12.18,3.97
+learned-fixed,prose,4,first,507.4,507.9,1024,1024,7.88,6.31,2.08
+learned-fixed,conv,16,first,416.6,414.7,1024,1024,38.4,30.72,2.53
+learned-fixed,prose,16,first,879.3,885.2,1024,1024,18.2,14.56,1.22
+learned-fixed,conv,1,first,140.0,140.0,1024,1024,7.14,5.71,7.38
+learned-fixed,prose,1,first,170.5,170.5,1024,1024,5.87,4.69,6.06
+learned-fixed,conv,32,repeat,514.3,509.7,1024,1024,62.21,49.77,2.06
+learned-fixed,prose,32,repeat,1054.9,1060.5,1024,1024,30.34,24.27,1.03
+fixed,conv,32,first,478.4,474.7,1024,1024,66.89,53.51,2.22
+fixed,prose,32,first,763.6,762.3,1024,1024,41.91,33.53,1.4
+fixed,conv,4,first,253.4,253.1,1024,1024,15.79,12.63,4.12
+fixed,prose,4,first,417.9,418.0,1024,1024,9.57,7.66,2.52
+fixed,conv,16,first,395.8,394.4,1024,1024,40.42,32.34,2.66
+fixed,prose,16,first,647.4,648.6,1024,1024,24.72,19.77,1.65
+fixed,conv,1,first,138.6,138.6,1024,1024,7.21,5.77,7.46
+fixed,prose,1,first,167.0,167.0,1024,1024,5.99,4.79,6.2
+fixed,conv,32,repeat,487.6,483.9,1024,1024,65.63,52.51,2.17
+fixed,prose,32,repeat,788.1,787.9,1024,1024,40.6,32.48,1.36

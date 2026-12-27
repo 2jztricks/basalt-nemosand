@@ -221,6 +221,12 @@ __global__ void __launch_bounds__(kRingThreads) moe_ring_kernel(const int32_t* _
         if (!(off_rows[r / 32] >> (r % 32) & 1)) continue;
         const float* src = x + (size_t) r * width;
         float* dst = x_m + (size_t) r * width;
+#ifdef BASALT_NEMOSAND_M4
+        if(mode==1u && layer<28 && rows<=32 && width==768){
+            Q81* q=reinterpret_cast<Q81*>(x_m+rows*width);
+            for(int i=threadIdx.x;i<768;i+=kRingThreads)quantize_latent(x,q,768*r+i);
+        }
+#endif  // BASALT_NEMOSAND_M4
         if (width == 3 * kRingThreads) {
             const int t = threadIdx.x;
             const float a = src[t], b = src[t + kRingThreads], c = src[t + 2 * kRingThreads];
@@ -234,6 +240,90 @@ __global__ void __launch_bounds__(kRingThreads) moe_ring_kernel(const int32_t* _
     // release makes those stores visible to the host thread that acquires ring.
     __syncthreads();
     if (threadIdx.x == 0) bk::doorbell_store_release(&bell->ring, mode | (uint32_t) layer << 8 | (uint32_t) rows << 16);
+#ifdef BASALT_NEMOSAND_M4
+}
+
+__device__ __forceinline__ float warp_sum(float v) {
+#pragma unroll
+    for (int o = 16; o; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    return v;
+}
+
+// The block's sum of v (every thread gets it), in a fixed order.
+__device__ float block_sum(float v) {
+    __shared__ float part[kRingThreads / 32];
+    __shared__ float total;
+    v = warp_sum(v);
+    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = v;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float s = 0.f;
+        for (int i = 0; i < kRingThreads / 32; ++i) s += part[i];
+        total = s;
+    }
+    __syncthreads();
+    const float r = total;
+    __syncthreads();
+    return r;
+}
+
+__global__ void __launch_bounds__(256) merged_rms_kernel(const int32_t* ids, int rows, const unsigned long long* tab,
+       const float* host, const float* local, MoeBell* bell, const uint32_t* seq, const char* warm, size_t warm_bytes,
+       PeerLink link, const float* weight, const float* norm, float eps, float* dst) {
+    const int r=blockIdx.x, t=threadIdx.x;
+    if(r>=rows){
+        int off=0;
+        for(int i=t;i<rows*10;i+=256) off|=ids[i]>=0 && !tab[ids[i]] && !(link.has && link.has[ids[i]]);
+        if(!__syncthreads_or(off))return;
+        const size_t lines=warm_bytes/128,per=(lines+kWarmBlocks-1)/kWarmBlocks;
+        const size_t l0=(r-rows)*per;
+        for(size_t l=l0+t;l<lines && l<l0+per;l+=256)asm volatile("prefetch.global.L2 [%0];"::"l"(warm+l*128));
+        return;
+    }
+    __shared__ const float* ptr[10];
+    __shared__ int ram_ready;
+    int wait=0;
+    if(t<10){
+        const int e=ids[10*r+t];
+        const float* src=local;
+        if(e>=0 && !tab[e]){
+            const int peer=link.has ? link.has[e] : 0;
+            if(!peer) {wait=1;src=host;}
+            else if(load_flag(peer==2?link.second.done:link.done)>=load_flag(link.sent))
+                src=peer==2?link.second.rows:link.rows;
+        }
+        ptr[t]=src;
+    }
+    if(__syncthreads_or(wait)){
+        if(t==0)ram_ready=bk::doorbell_spin(&bell->done,*seq,&bell->abort,8);
+        __syncthreads();
+        if(t<10 && !ram_ready && ptr[t]==host)ptr[t]=local;
+        __syncthreads();
+    }
+    float ev[10][3], w[10];
+#pragma unroll
+    for(int j=0;j<10;j++){
+        const int p=r*10+j;
+        w[j]=weight[p];
+        const float* src=ptr[j];
+#pragma unroll
+        for(int c=0;c<3;c++){
+            const int i=p*768+t+c*256;
+            ev[j][c]=(src==local)?local[i]:__ldcv(src+i);
+        }
+    }
+    float ss=0.f,v[3];
+#pragma unroll
+    for(int c=0;c<3;c++){
+        v[c]=0.f;
+#pragma unroll
+        for(int j=0;j<10;j++)v[c]+=w[j]*ev[j][c];
+        ss+=v[c]*v[c];
+    }
+    const float inv=1.f/sqrtf(block_sum(ss)/768.f+eps);
+#pragma unroll
+    for(int c=0;c<3;c++)dst[r*768+t+c*256]=v[c]*inv*norm[t+c*256];
+#endif  // BASALT_NEMOSAND_M4
 }
 
 // Block p: a pair off the card takes row p of the host's rows once its ticket is done; the card's pairs stay.
@@ -316,4 +406,16 @@ void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* ta
     check("moe_merge");
 }
 
+#ifdef BASALT_NEMOSAND_M4
+void moe_merge_rms(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* host_rows, float* out,
+               int width, MoeBell* bell, const uint32_t* seq, void* stream, const void* warm, size_t warm_bytes,
+               const PeerLink& link, const float* weights, const float* norm, float eps, float* dst) {
+    if(k!=10 || width!=768 || rows<=0)throw std::runtime_error("merged RMS shape");
+    if(link.has)peer_wait(link,stream,warm,warm_bytes);
+    const int warmers=warm && warm_bytes ? kWarmBlocks:0;
+    merged_rms_kernel<<<rows+warmers,256,0,(cudaStream_t)stream>>>(ids,rows,tab,host_rows,out,bell,seq,
+        static_cast<const char*>(warm),warm_bytes,link,weights,norm,eps,dst);
+    check("merged_rms");
+}
+#endif  // BASALT_NEMOSAND_M4
 }  // namespace basalt::models::mistral5

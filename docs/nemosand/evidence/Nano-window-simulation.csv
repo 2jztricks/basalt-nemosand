@@ -1,0 +1,7 @@
+Retokenized sample,Tokens,"Perfect 0 neural guesses followed by optimal copy, modeled t/s","Perfect 3 neural guesses followed by optimal copy, modeled t/s","Perfect 7 neural guesses followed by optimal copy, modeled t/s","Perfect 11 neural guesses followed by optimal copy, modeled t/s","Perfect 15 neural guesses followed by optimal copy, modeled t/s","Perfect 23 neural guesses followed by optimal copy, modeled t/s","Perfect 31 neural guesses followed by optimal copy, modeled t/s"
+conv-7101,1198,267.6,518.6,674.0,768.3,828.5,918.6,1002.9
+conv-7102,1199,298.8,532.2,682.3,769.4,837.8,924.1,1003.0
+conv-7103,1198,263.1,511.1,668.6,760.0,833.4,919.4,1002.9
+prose-7101,1198,252.1,504.1,661.4,754.9,826.2,911.5,1002.9
+prose-7102,1198,245.4,503.5,660.7,750.5,823.3,915.1,1002.9
+prose-7103,1198,252.9,509.7,661.8,754.2,825.8,911.5,1002.9

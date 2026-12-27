@@ -1,0 +1,245 @@
+--- a/src/models/mistral5/experts.cpp
++++ b/src/models/mistral5/experts.cpp
+@@ -163,7 +163,16 @@
+         }
+         const cpu::NativeFmt& f = tier->fmt(layer);
+         for (int r = 0; r < rows; ++r)
+-            if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
++            if (quant[(size_t) r]) {
++                uint8_t* dst=acts + (size_t)r*cpu::kNativeActBytes;
++                if(!peer_only && layer<28 && rows<=32 && width==768 && f.act_bytes==816){
++                    const uint8_t* q=reinterpret_cast<const uint8_t*>(x_m+rows*width)+r*864;
++                    for(int i=0;i<24;i++){
++                        std::memcpy(dst+i*34,q+i*36,2);
++                        std::memcpy(dst+i*34+2,q+i*36+4,32);
++                    }
++                } else cpu::native_quant_act(f, x_m + (size_t) r * width, dst);
++            }
+         if (nj > 0) {
+             tier->pool()->start_split_multi_native(f, jobs.data(), nj);
+             tier->pool()->finish_split_multi_native();
+@@ -414,7 +423,7 @@
+         cudaHostAlloc((void**) &p.h_log, p.log_bytes(rows_cap), cudaHostAllocDefault) != cudaSuccess ||
+         cudaHostAlloc((void**) &p.bell, sizeof(MoeBell), cudaHostAllocMapped) != cudaSuccess ||
+         cudaHostGetDevicePointer((void**) &p.bell_dev, p.bell, 0) != cudaSuccess ||
+-        cudaHostAlloc((void**) &p.x_m, (size_t) rows_cap * p.width * sizeof(float), mapped) != cudaSuccess ||
++        cudaHostAlloc((void**) &p.x_m, (size_t) rows_cap * p.width * sizeof(float)*2, mapped) != cudaSuccess ||
+         cudaHostGetDevicePointer((void**) &p.x_dev, p.x_m, 0) != cudaSuccess ||
+         cudaHostAlloc((void**) &p.ids_m, (size_t) p.pairs * sizeof(int32_t), mapped) != cudaSuccess ||
+         cudaHostGetDevicePointer((void**) &p.ids_dev, p.ids_m, 0) != cudaSuccess || !(p.out_m = rows) ||
+--- a/src/models/mistral5/kernels/moe_ring.cu
++++ b/src/models/mistral5/kernels/moe_ring.cu
+@@ -221,6 +221,10 @@
+         if (!(off_rows[r / 32] >> (r % 32) & 1)) continue;
+         const float* src = x + (size_t) r * width;
+         float* dst = x_m + (size_t) r * width;
++        if(mode==1u && layer<28 && rows<=32 && width==768){
++            Q81* q=reinterpret_cast<Q81*>(x_m+rows*width);
++            for(int i=threadIdx.x;i<768;i+=kRingThreads)quantize_latent(x,q,768*r+i);
++        }
+         if (width == 3 * kRingThreads) {
+             const int t = threadIdx.x;
+             const float a = src[t], b = src[t + kRingThreads], c = src[t + 2 * kRingThreads];
+--- a/src/kernels/cpu/native_expert.cpp
++++ b/src/kernels/cpu/native_expert.cpp
+@@ -392,8 +392,20 @@
+         for (int t = 0; t < nt; ++t)
+             for (int r = r0; r < r1; ++r) {
+                 // The positive cap preserves the sign. A nonpositive row squares to +0 after ReLU.
+-                const float x = ff[t][r];
+-                const float v = x <= 0.f && std::isfinite(c) ? 0.f : c * std::tanh(x / c);
++float x=ff[t][r],v=0.f;
++                if(x>0.f){
++                    const float u=x*.0625f;
++                    if(f.down_sectors && c==16.f && u<0.6f){
++                        auto coeff=[](uint32_t val){float y;std::memcpy(&y,&val,4);return y;};
++                        const float z=u*u;
++                        const float p0=std::fma(z,coeff(0x3c80f082u),coeff(0xbd563caeu));
++                        const float p1=std::fma(z,p0,coeff(0x3e085941u));
++                        const float p2=std::fma(z,p1,coeff(0xbeaaa9edu));
++                        v=16.f*std::fma(z*p2,u,u);
++                    }else{
++                        v=c*std::tanh(x/c);
++                    }
++                }
+                 ff[t][r] = v * v;
+             }
+         return;
+--- a/src/kernels/cpu/ggml/ggml_cpu_dots.c
++++ b/src/kernels/cpu/ggml/ggml_cpu_dots.c
+@@ -153,21 +153,40 @@
+         // Quantize these floats
+         const float d = maxScalar / 127.f;
+         y[i].d = GGML_CPU_FP32_TO_FP16(d);
+-        const float id = ( maxScalar != 0.0f ) ? 127.f / maxScalar : 0.0f;
+-        const __m256 mul = _mm256_set1_ps( id );
+-
+-        // Apply the multiplier
+-        v0 = _mm256_mul_ps( v0, mul );
+-        v1 = _mm256_mul_ps( v1, mul );
+-        v2 = _mm256_mul_ps( v2, mul );
+-        v3 = _mm256_mul_ps( v3, mul );
+-
+-        // Round to nearest integer
+-        v0 = _mm256_round_ps( v0, _MM_ROUND_NEAREST );
+-        v1 = _mm256_round_ps( v1, _MM_ROUND_NEAREST );
+-        v2 = _mm256_round_ps( v2, _MM_ROUND_NEAREST );
+-        v3 = _mm256_round_ps( v3, _MM_ROUND_NEAREST );
+-
++        const __m256 denom = _mm256_set1_ps(maxScalar == 0.f ? 1.f : d);
++        // Divide like q8_1_quant. Explicit half-away rounding, including negative ties.
++        {
++            const __m256 z = _mm256_div_ps(v0, denom);
++            const __m256 a = _mm256_andnot_ps(signBit, z);
++            const __m256 f = _mm256_floor_ps(a);
++            const __m256 up = _mm256_cmp_ps(_mm256_sub_ps(a,f), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
++            const __m256 mag = _mm256_add_ps(f, _mm256_and_ps(up,_mm256_set1_ps(1.f)));
++            v0 = _mm256_or_ps(_mm256_and_ps(z,signBit),mag);
++        }
++        {
++            const __m256 z = _mm256_div_ps(v1, denom);
++            const __m256 a = _mm256_andnot_ps(signBit, z);
++            const __m256 f = _mm256_floor_ps(a);
++            const __m256 up = _mm256_cmp_ps(_mm256_sub_ps(a,f), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
++            const __m256 mag = _mm256_add_ps(f, _mm256_and_ps(up,_mm256_set1_ps(1.f)));
++            v1 = _mm256_or_ps(_mm256_and_ps(z,signBit),mag);
++        }
++        {
++            const __m256 z = _mm256_div_ps(v2, denom);
++            const __m256 a = _mm256_andnot_ps(signBit, z);
++            const __m256 f = _mm256_floor_ps(a);
++            const __m256 up = _mm256_cmp_ps(_mm256_sub_ps(a,f), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
++            const __m256 mag = _mm256_add_ps(f, _mm256_and_ps(up,_mm256_set1_ps(1.f)));
++            v2 = _mm256_or_ps(_mm256_and_ps(z,signBit),mag);
++        }
++        {
++            const __m256 z = _mm256_div_ps(v3, denom);
++            const __m256 a = _mm256_andnot_ps(signBit, z);
++            const __m256 f = _mm256_floor_ps(a);
++            const __m256 up = _mm256_cmp_ps(_mm256_sub_ps(a,f), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
++            const __m256 mag = _mm256_add_ps(f, _mm256_and_ps(up,_mm256_set1_ps(1.f)));
++            v3 = _mm256_or_ps(_mm256_and_ps(z,signBit),mag);
++        }
+         // Convert floats to integers
+         __m256i i0 = _mm256_cvtps_epi32( v0 );
+         __m256i i1 = _mm256_cvtps_epi32( v1 );
+--- a/src/kernels/cpu/mxfp4_avx512.cpp
++++ b/src/kernels/cpu/mxfp4_avx512.cpp
+@@ -155,6 +155,44 @@
+     const int npairs = n / (2 * QK_MXFP4);
+     TokPair512* tb = tok_buf();
+     prep_tokens<NT>(y, npairs, tb);
++    if (n==768) {
++        // Match the half-warp's four integer groups per pair, then its float reductions.
++        const auto magnitudes=_mm512_broadcast_i32x4(_mm_abs_epi8(_mm_loadu_si128((const __m128i*)kvalues_mxfp4)));
++        const auto z=_mm512_setzero_si512();
++        for(int r=r0; r<r1; ++r){
++            const auto* w=(const block_mxfp4*)(w0+(size_t)r*row_bytes);
++            __m128 acc[NT][4];
++            for(int stage=0; stage<3; ++stage) {
++                for(int q=0; q<4; ++q) {
++                    const int ip=q+4*(stage==0?0:3-stage);
++                    __mmask64 neg;
++                    __m512i aw;
++                    __m512 ws;
++                    decode_pair(w+ip*2,magnitudes,neg,aw,ws);
++                    for(int t=0;t<NT;++t){
++                        const auto& a=tb[ip*NT+t];
++                        const auto sa=_mm512_mask_sub_epi8(a.a,neg,z,a.a);
++                        auto v=_mm512_dpbusd_epi32(z,aw,sa);
++                        v=_mm512_add_epi32(v,_mm512_shuffle_i32x4(v,v,0xb1));
++                        v=_mm512_add_epi32(v,_mm512_shuffle_epi32(v,(_MM_PERM_ENUM)0xb1));
++                        const auto scale=_mm512_mul_ps(ws,a.d);
++                        auto product=_mm512_mul_ps(_mm512_cvtepi32_ps(v),scale);
++                        const auto group=_mm512_castps512_ps128(_mm512_maskz_compress_ps(0x505,product));
++                        acc[t][q]=stage==0?group:_mm_add_ps(acc[t][q],group);
++                    }
++                }
++            }
++            for(int t=0;t<NT;++t){
++                const auto a=_mm_add_ps(acc[t][0],acc[t][2]);
++                const auto b=_mm_add_ps(acc[t][1],acc[t][3]);
++                auto c=_mm_add_ps(a,b);
++                c=_mm_add_ps(c,_mm_movehl_ps(c,c));
++                c=_mm_add_ss(c,_mm_shuffle_ps(c,c,0x55));
++                out[t][r]=_mm_cvtss_f32(c);
++            }
++        }
++        return;
++    }
+     // R rows a pass (4 for up to 4 tokens, else 2), the next pass's rows prefetched (the last pass's re-touch its own)
+     constexpr int R = NT <= 4 ? 4 : 2;
+     const auto row = [&](int i) { return (const block_mxfp4*) (w0 + (size_t) i * row_bytes); };
+--- a/src/kernels/cpu/sectors/down.hpp
++++ b/src/kernels/cpu/sectors/down.hpp
+@@ -67,7 +67,10 @@
+             const uint8_t* b = input + 34 * (2 * k + a);
+             uint16_t d;
+             std::memcpy(&d, b, sizeof d);
+-            if (d == 0) continue;
++            if (d == 0) {
++                for (int g=0;g<8;g++) p.terms[a][g][k]={0,0,0};
++                continue;
++            }
+             if (d > 0x4400u) return;
+             uint32_t adjust = std::bit_cast<uint32_t>(_mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(d)))) - (128u << 23);
+             for (int g = 0; g < 8; ++g) {
+@@ -76,7 +79,7 @@
+                 // Missing halves may reread the other half, since their input is zero.
+                 const unsigned off0 = k * 1024u + (unsigned((u & 65535u) == 0) << 9);
+                 const unsigned off1 = k * 1024u + (unsigned((u >> 16) != 0) << 9);
+-                p.terms[a][g][used[g]] = {off0 | (off1 << 16), u, adjust};
++                p.terms[a][g][k] = {off0 | (off1 << 16), u, adjust};
+                 used[g] += u != 0;
+             }
+         }
+@@ -123,14 +126,42 @@
+         const auto order = _mm512_add_epi16(_mm512_set1_epi16(short(half * 16)),
+             _mm512_setr_epi32(0x200000, 0x220002, 0x240004, 0x260006, 0x280008, 0x2a000a, 0x2c000c, 0x2e000e,
+                               0x210001, 0x230003, 0x250005, 0x270007, 0x290009, 0x2b000b, 0x2d000d, 0x2f000f));
+-        Pair sums[8];
+-        for (int g = 0; g < 8; ++g) {
+-            Pair a = product(tile, p.terms[0][g], p.used[0][g], g, half, order);
+-            Pair b = product(tile + kParity, p.terms[1][g], p.used[1][g], g, half, order);
+-            sums[g] = plus(a, b);
++        // Mimic the GPU's 32 logical lanes. Each sums four integer quartets
++        // before scaling, then the warp's xor reduction folds those lanes.
++        Pair sums[32];
++        const auto lut = _mm512_broadcast_i32x4(_mm_setr_epi8(0,1,2,3,4,6,8,12,0,-1,-2,-3,-4,-6,-8,-12));
++        const auto nibble = _mm512_set1_epi8(15);
++        for (int j=0;j<32;++j) {
++            const int start=j>>1, iq=(j&1)*2, a=start&1;
++            const auto* lane=tile+a*kParity;
++            __m512 s0=_mm512_setzero_ps(),s1=_mm512_setzero_ps();
++            for(int k=start>>1;k<64;k+=8) {
++                auto i0=_mm512_setzero_si512(),i1=_mm512_setzero_si512();
++                bool any=false;
++                for(int l=0;l<4;++l){
++                    const int g=iq+(l&1)+2*(l&2);
++                    const auto entry=p.terms[a][g][k];
++                    if(!entry.input) continue;
++                    any=true;
++                    const auto* w=lane+4096+64*g;
++                    const auto low=_mm512_load_si512(w+(entry.index&65535u));
++                    const auto high=_mm512_load_si512(w+(entry.index>>16));
++                    const auto q=_mm512_permutex2var_epi16(low,order,high);
++                    const auto x=_mm512_set1_epi32((int)entry.input);
++                    i0=_mm512_dpbusd_epi32(i0,x,_mm512_shuffle_epi8(lut,_mm512_and_si512(q,nibble)));
++                    i1=_mm512_dpbusd_epi32(i1,x,_mm512_shuffle_epi8(lut,_mm512_and_si512(_mm512_srli_epi16(q,4),nibble)));
++                }
++                if(!any) continue;
++                const auto adj=_mm512_set1_epi32((int)p.terms[a][0][k].adjust);
++                const auto* ex=reinterpret_cast<const __m128i*>(lane+k*64+32*half);
++                const auto scale=[&](int i){return _mm512_castsi512_ps(_mm512_add_epi32(_mm512_slli_epi32(_mm512_cvtepu8_epi32(_mm_load_si128(ex+i)),23),adj));};
++                s0=_mm512_fmadd_ps(scale(0),_mm512_cvtepi32_ps(i0),s0);
++                s1=_mm512_fmadd_ps(scale(1),_mm512_cvtepi32_ps(i1),s1);
++            }
++            sums[j]={s0,s1};
+         }
+-        for (int d = 4; d; d >>= 1)
+-            for (int i = 0; i < d; ++i) sums[i] = plus(sums[i], sums[i + d]);
++        for(int d=16;d;d>>=1)
++            for(int i=0;i<d;++i) sums[i]=plus(sums[i],sums[i+d]);
+         if (r >= lo && r + 32 <= hi) {
+             _mm512_storeu_ps(dst + r, sums[0].a);
+             _mm512_storeu_ps(dst + r + 16, sums[0].b);

@@ -285,8 +285,15 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
 
 bool ExpertTier::init_mxfp4_sectors(int target_layers, std::string& err) {
     using namespace kernels::cpu::sectors;
+#ifdef BASALT_NEMOSAND_M4
+    const bool sec400=peers_.size()==1 && !lead_on_ && homes_.main==0 && !peer_compact_ &&
+       homes_.peer>0 && homes_.peer+cover_==n_expert_ && n_expert_==512 && n_layers_==29 && target_layers==28;
+    if (target_layers < 1 || target_layers >= n_layers_ || s_.n_embd != 768 || s_.n_ff != 4096 ||
+        homes_.file || (!sec400 && (!homes_.main || homes_.peer || !peers_.empty())) || !cover_ || split_stage() || s_.shared_pool ||
+#else
     if (target_layers < 1 || target_layers >= n_layers_ || s_.n_embd != 768 || s_.n_ff != 4096 ||
         homes_.file || !homes_.main || !cover_ || homes_.peer || !peers_.empty() || split_stage() || s_.shared_pool ||
+#endif  // BASALT_NEMOSAND_M4
         s_.diag_tier_ram >= 0 || s_.diag_tier_vram >= 0 || !fmt_at_.empty() ||
         !pool_ || pool_->active_workers() < 2 || !kernels::cpu::cpu_avx512_ok())
         return true;
@@ -308,6 +315,16 @@ bool ExpertTier::init_mxfp4_sectors(int target_layers, std::string& err) {
             s_.layers[(size_t) l].blob_bytes != f.bytes) return true;
         for (int e = 0; e < n_expert_; ++e) {
             const int32_t slot = res_[(size_t) l * n_expert_ + e];
+#ifdef BASALT_NEMOSAND_M4
+            if(sec400){
+                auto* pp=peers_[0]->slot_ptr(l,e);
+                bool host=ram_idx_[size_t(l)*n_expert_+e]>=0;
+                if((pp!=nullptr)==host || slot>=0)return true;
+                if(pp)plan.device.push_back(const_cast<uint8_t*>(pp)+kPlane);
+                else plan.host.push_back(ram_ptr(l,e)+kPlane);
+                continue;
+            }
+#endif  // BASALT_NEMOSAND_M4
             if ((slot >= 0) == pinned(l, e)) return true;   // require exactly one private home
             auto* p = slot >= 0 ? const_cast<uint8_t*>(slot_ptr(slot)) : ram_ptr(l, e);
             if (!p) return true;
@@ -326,12 +343,27 @@ bool ExpertTier::init_mxfp4_sectors(int target_layers, std::string& err) {
     };
     if (!distinct(plan.host) || !distinct(plan.device)) return true;
     const auto t0 = std::chrono::steady_clock::now();
+#ifdef BASALT_NEMOSAND_M4
+    auto arrange400=[&](bool inverse){
+        if(!sec400)return plan.apply(*pool_,inverse);
+        int old=0;
+        if(cudaGetDevice(&old)!=cudaSuccess||cudaSetDevice(peers_[0]->device())!=cudaSuccess)return false;
+        bool ok=plan.apply(*pool_,inverse);
+        return cudaSetDevice(old)==cudaSuccess && ok;
+    };
+    if (!arrange400(false)) {
+#else
     if (!plan.apply(*pool_, false)) {
+#endif  // BASALT_NEMOSAND_M4
         err = "arranging resident MXFP4 experts";
         return false;
     }
     if (plan.rejected.load(std::memory_order_relaxed)) {
+#ifdef BASALT_NEMOSAND_M4
+        if (!arrange400(true)) {
+#else
         if (!plan.apply(*pool_, true)) {
+#endif  // BASALT_NEMOSAND_M4
             err = "restoring resident MXFP4 experts";
             return false;
         }

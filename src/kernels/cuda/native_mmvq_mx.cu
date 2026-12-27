@@ -791,6 +791,39 @@ void native_mxfp8_mmvq_packed(const void* weights, const void* packed, float* y,
     if (e != cudaSuccess) throw std::runtime_error(std::string("native MXFP8 packed MMVQ launch: ") + cudaGetErrorString(e));
 }
 
+#ifdef BASALT_NEMOSAND_M4
+bool ns_gdp_pairs(uint8_t* weights, int n_in, void* scratch, size_t bytes, bool& packed) {
+    packed = false;
+    if(n_in!=3072)return false;
+    const size_t size = 18432ull * (size_t) (n_in / 128) * kMxBlock;
+    if (!scratch || bytes < size + sizeof(unsigned)) return true;
+    auto* dst = static_cast<uint8_t*>(scratch);
+    auto* flag = reinterpret_cast<unsigned*>(dst + size);
+    if (cudaMemset(flag, 0, sizeof(unsigned)) != cudaSuccess) return false;
+    pair_layout<<<dim3(1152, (unsigned) (n_in / 256)), 256>>>(weights, dst, n_in, flag);
+    unsigned invalid = 1;
+    if (cudaGetLastError() != cudaSuccess ||
+        cudaMemcpy(&invalid, flag, sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess)
+        return false;
+    if (invalid) return true;
+    if (cudaMemcpy(weights, dst, size, cudaMemcpyDeviceToDevice) != cudaSuccess) return false;
+    packed = true;
+    return true;
+}
+
+
+void ns_gdp_product(const uint8_t* w,const void* xq,float* y,int ncols,void* stream) {
+    const auto* x=static_cast<const uint32_t*>(xq);
+    const auto s=static_cast<cudaStream_t>(stream);
+    if(ncols<=8)
+        launch_pdl(mx_mmvq_kernel<46,1,16,false,16,3072,true>,dim3(1152),dim3(512),0,s,w,x,y,3072,18432,18432,ncols);
+    else if(ncols<=16)
+        launch_pdl(mx_mmvq_kernel<46,2,16,false,16,0,true>,dim3(1152),dim3(512),0,s,w,x,y,3072,18432,18432,ncols);
+    else
+        launch_pdl(mx_mmvq_kernel<46,4,8,false,16,0,true>,dim3(1152),dim3(256),0,s,w,x,y,3072,18432,18432,ncols);
+    if(const cudaError_t e=cudaGetLastError();e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));
+}
+#endif  // BASALT_NEMOSAND_M4
 bool native_mxfp8_pairs(uint8_t* weights, int n_in, void* scratch, size_t bytes, bool& packed) {
     packed = false;
     if (n_in != 2048 && n_in != 4096 && n_in != 6144 && n_in != 12288) return true;
@@ -839,7 +872,13 @@ bool native_mxfp8_full32(const uint8_t* w, const void* xq, float* y, int K, int 
         return false;
     const auto s = static_cast<cudaStream_t>(stream);
     const auto* x = static_cast<const uint32_t*>(xq);
+#ifdef BASALT_NEMOSAND_M4
+    if (K==3072 && paired && rows==18432) {
+        product32<3072,true,16>(w,x,y,rows,scratch,s);
+    } else if (K == 3072 && !paired && rows >= 2048 && rows <= 262144) {
+#else
     if (K == 3072 && !paired && rows >= 2048 && rows <= 262144) {
+#endif  // BASALT_NEMOSAND_M4
         product32<3072, false, 16>(w, x, y, rows, scratch, s);
     } else if (rows == 3072 && K == 1536 && !paired) {
         product32<1536, false, 8>(w, x, y, rows, scratch, s);

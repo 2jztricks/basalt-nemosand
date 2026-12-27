@@ -1,0 +1,52 @@
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -742,7 +742,11 @@
+ 
+         // Phase 2: Deduplicated 4 KiB page madvise(MADV_WILLNEED) for prefill (nt > 1)
+         auto d0 = std::chrono::steady_clock::now();
+-        if (base_ptr && nt > 1) {
++        // Optional decode read-ahead. Issue all the same file-page hints before
++        // the first fault. The dequantization and computation order is unchanged.
++        static const bool read_ahead = std::getenv("NEMOSAND_READ_AHEAD") &&
++            std::strcmp(std::getenv("NEMOSAND_READ_AHEAD"), "1") == 0;
++        if (base_ptr && (nt > 1 || read_ahead)) {
+             const uintptr_t page_mask = ~(uintptr_t) 4095ULL;
+             pages_buf.clear();
+             for (int64_t i = 0; i < nt; ++i) {
+@@ -753,6 +757,7 @@
+                     for (int col = 0; col < NC_ENG_N_COLS; ++col) {
+                         int32_t rid_i = rsrc[slot * NC_ENG_N_COLS + col];
+                         if (rid_i >= 0 && (uint64_t) rid_i < st.engram_ne1) {
++                            if (read_ahead && use_cache && st.cache_tags[nc_cache_slot(rid_i)] == rid_i) continue;
+                             const uint8_t * ptr = base_ptr + (uint64_t) rid_i * (uint64_t) NC_ENG_ROW_BYTES;
+                             uintptr_t pa = ((uintptr_t) ptr) & page_mask;
+                             uintptr_t pe = ((uintptr_t) (ptr + NC_ENG_ROW_BYTES - 1)) & page_mask;
+@@ -953,7 +958,13 @@
+ 
+     llama_model_params mp = llama_model_default_params();
+     mp.vocab_only = true;
+-    st.ds_model = llama_model_load_from_file(cfg->ds_vocab_gguf_path, mp);
++    // A name-based load tries to open all of the donor GGUF shards before
++    // checking vocab_only. The first shard already holds the full vocabulary.
++    // It may end on an unaligned byte. It has no weights that need mmap.
++    mp.load_mode = LLAMA_LOAD_MODE_NONE;
++    FILE * vocab_fp = std::fopen(cfg->ds_vocab_gguf_path, "rb");
++    st.ds_model = vocab_fp ? llama_model_load_from_file_ptr(vocab_fp, mp) : nullptr;
++    if (vocab_fp) std::fclose(vocab_fp);
+     if (!st.ds_model) {
+         fprintf(stderr, "nemochonk_engram: failed to load DS4.1 vocab from %s\n", cfg->ds_vocab_gguf_path);
+         nc_free_locked(st);
+@@ -1596,6 +1607,13 @@
+             snap_tau[e]    = eng.gate_tau[e];
+             snap_smooth[e] = eng.smooth_temp[e];
+         }
++    }
++    // An explicitly required graft must never fall back to the backbone.
++    if (!use_engram && std::getenv("NEMOSAND_REQUIRED") &&
++        std::strcmp(std::getenv("NEMOSAND_REQUIRED"), "1") == 0) {
++        std::fprintf(stderr, "Required NemoSand adapter unavailable, refusing inference.\n");
++        std::fflush(stderr);
++        std::_Exit(78);
+     }
+     ggml_tensor * inp_engram_rows[NC_ENG_N_SLOTS] = { nullptr, nullptr };
+     ggml_tensor * inp_engram_keep   = nullptr;
