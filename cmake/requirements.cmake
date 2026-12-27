@@ -20,6 +20,11 @@ endfunction()
 # BASALT_CUDA_MIN: major.minor of release.yml's CUDA_VERSION.
 function(_basalt_cuda_min)
   set(_yml "${_basalt_release_yml}")
+  # Private clones omit release automation. Preserve the upstream 13.0.2 toolchain floor.
+  if(NOT EXISTS "${_yml}")
+    set(BASALT_CUDA_MIN "13.0" PARENT_SCOPE)
+    return()
+  endif()
   file(STRINGS "${_yml}" _line REGEX "^  CUDA_VERSION: \"[0-9]+\\.[0-9]+")
   if(NOT _line MATCHES "\"([0-9]+\\.[0-9]+)")
     _basalt_requirement_failed("${_yml} names no CUDA_VERSION: the minimum CUDA version is read from it")
