@@ -1,0 +1,58 @@
+--- a/experts.cpp
++++ b/experts.cpp
+@@ -52,8 +52,12 @@
+     bool tables = false;
+     DecodeCopies copies;
+     uint32_t log_copies = 0;   // the published layers seen by the pending window
+     int64_t copy_hits = 0;
++#ifdef BASALT_NEMOSAND_M4
++    int admit_mode = std::getenv("NS_ADMIT") ? std::atoi(std::getenv("NS_ADMIT")) : -1;
++    unsigned long long probes=0, ram_jobs=0, burst_jobs=0, opportunities=0, changes=0, committed_jobs=0;
++#endif
+     uint64_t seen_copies_epoch = 0;
+     // the tier's own tables as the last rebuild read them. The places an expert has change in them, except the card slots'
+     // addresses, which change only where slots are lent or taken back, and the code that does that rebuilds (prompt_begin)
+     std::vector<int32_t> seen_res, seen_ram;
+@@ -400,8 +404,42 @@
+             [&](int l, std::string& e) {
+                 tier->stamps_of(l, uniq.data(), nu, before.data());
+                 core::ExpertTier::Lookup lk;
+                 if (!tier->lookup(l, uniq.data(), nu, lk, e)) return false;
++#ifdef BASALT_NEMOSAND_M4
++                // Change only eligibility for a future promotion. The tier still selects the victim
++                // and enforces the hotness margin. Count distinct host jobs per verification layer.
++                if (admit_mode >= 0 && !refill && log_rows <= 4 && learn_layers == 28 &&
++                    k == 10 && n_expert == 512 && tier->peer()) {
++                    int cold[40], nc=0;
++                    for (int i=0; i<nu; ++i)
++                        if (!lk.dev[i] && !lk.peer[i] && lk.host[i] && !lk.dropped[i]) cold[nc++]=i;
++                    ram_jobs+=nc;
++                    if(nc>3) burst_jobs+=nc-3;
++                    for(int j=0; j<nc; ++j) {
++                        const int i=cold[j];
++                        bool kept=false;
++                        for(int t=0; t<n && !kept; ++t)
++                            kept=(row_kept[t/k] && ids[t]==uniq[i]);
++                        const bool prev=lk.again[i];
++                        bool next=prev;
++                        if(admit_mode==1) next=true;
++                        if(admit_mode==2 && nc>=4 && kept) next=true;
++                        if(admit_mode==3) {
++                            if(nc>=4) next=true;
++                            else if(nc<=2 && !kept) next=false;
++                        }
++                        if(admit_mode==4 && !kept) next=false;
++                        opportunities+=next;
++                        changes+=prev!=next;
++                        committed_jobs+=kept;
++                        lk.again[i]=next;
++                    }
++                    if (l==27 && (++probes==1 || probes%256==0))
++                        std::fprintf(stderr, "NS admission mode=%d passes=%llu host=%llu excess=%llu kept=%llu eligible=%llu changed=%llu\n",
++                            admit_mode,probes,ram_jobs,burst_jobs,committed_jobs,opportunities,changes);
++                }
++#endif
+                 if (DecodePlan::has(log_copies, l))
+                     for (int i = 0; i < nu; ++i) copy_hits += lk.dev[i] == nullptr;
+                 if (!copies.held(l)) tier->promote(l, lk);
+                 tier->stamp_rows(l, ids, log_rows, k, row_kept.data(), uniq.data(), nu, before.data());

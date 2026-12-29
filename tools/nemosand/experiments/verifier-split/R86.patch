@@ -1,0 +1,404 @@
+--- a/experts.cpp
++++ b/experts.cpp
+@@ -52,8 +52,12 @@
+     bool tables = false;
+     DecodeCopies copies;
+     uint32_t log_copies = 0;   // the published layers seen by the pending window
+     int64_t copy_hits = 0;
++#ifdef BASALT_NEMOSAND_M4
++    int admit_mode = std::getenv("NS_ADMIT") ? std::atoi(std::getenv("NS_ADMIT")) : -1;
++    unsigned long long probes=0, ram_jobs=0, burst_jobs=0, opportunities=0, changes=0, committed_jobs=0;
++#endif
+     uint64_t seen_copies_epoch = 0;
+     // the tier's own tables as the last rebuild read them. The places an expert has change in them, except the card slots'
+     // addresses, which change only where slots are lent or taken back, and the code that does that rebuilds (prompt_begin)
+     std::vector<int32_t> seen_res, seen_ram;
+@@ -400,8 +404,42 @@
+             [&](int l, std::string& e) {
+                 tier->stamps_of(l, uniq.data(), nu, before.data());
+                 core::ExpertTier::Lookup lk;
+                 if (!tier->lookup(l, uniq.data(), nu, lk, e)) return false;
++#ifdef BASALT_NEMOSAND_M4
++                // Change only eligibility for a future promotion. The tier still selects the victim
++                // and enforces the hotness margin. Count distinct host jobs per verification layer.
++                if (admit_mode >= 0 && !refill && log_rows <= 4 && learn_layers == 28 &&
++                    k == 10 && n_expert == 512 && tier->peer()) {
++                    int cold[40], nc=0;
++                    for (int i=0; i<nu; ++i)
++                        if (!lk.dev[i] && !lk.peer[i] && lk.host[i] && !lk.dropped[i]) cold[nc++]=i;
++                    ram_jobs+=nc;
++                    if(nc>3) burst_jobs+=nc-3;
++                    for(int j=0; j<nc; ++j) {
++                        const int i=cold[j];
++                        bool kept=false;
++                        for(int t=0; t<n && !kept; ++t)
++                            kept=(row_kept[t/k] && ids[t]==uniq[i]);
++                        const bool prev=lk.again[i];
++                        bool next=prev;
++                        if(admit_mode==1) next=true;
++                        if(admit_mode==2 && nc>=4 && kept) next=true;
++                        if(admit_mode==3) {
++                            if(nc>=4) next=true;
++                            else if(nc<=2 && !kept) next=false;
++                        }
++                        if(admit_mode==4 && !kept) next=false;
++                        opportunities+=next;
++                        changes+=prev!=next;
++                        committed_jobs+=kept;
++                        lk.again[i]=next;
++                    }
++                    if (l==27 && (++probes==1 || probes%256==0))
++                        std::fprintf(stderr, "NS admission mode=%d passes=%llu host=%llu excess=%llu kept=%llu eligible=%llu changed=%llu\n",
++                            admit_mode,probes,ram_jobs,burst_jobs,committed_jobs,opportunities,changes);
++                }
++#endif
+                 if (DecodePlan::has(log_copies, l))
+                     for (int i = 0; i < nu; ++i) copy_hits += lk.dev[i] == nullptr;
+                 if (!copies.held(l)) tier->promote(l, lk);
+                 tier->stamp_rows(l, ids, log_rows, k, row_kept.data(), uniq.data(), nu, before.data());
+--- a/rows.cu
++++ b/rows.cu
+@@ -918,8 +918,227 @@
+     void *codes;
+     const uint8_t *output;
+     float *upd;
+ };
++// Decode on the asymmetric layout. Each block owns a complete recurrent head.
++// The tape for prefix replay is still written. Only consumers within the head
++// bypass the global copy. No inter-block arrival counter or cross-head barrier.
++__global__ void __launch_bounds__(1024,1) single_head(GridArgs a) {
++    constexpr int C=16896, L=18432, H=24, W=128;
++    const int h=blockIdx.x, t=threadIdx.x, v=t/32, x=t%32, cut=L-a.n;
++    __shared__ float f[4][704], z[4][64], coeff[4][4], gate[4][64], scale[4][4];
++    // Q, three K vectors and three V vectors occupy disjoint channel ranges.
++    if(t<704){
++        const int c=t<128?h*128+t:(t<512?3072+h*384+t-128:12288+h*192+t-512);
++        const float4 wt=reinterpret_cast<const float4*>(a.w)[c];
++        float a0=a.history[c], a1=a.history[C+c], a2=a.history[2*C+c];
++        for(int r=0;r<a.rows;++r){
++            float a3=c<cut?a.proj[r*L+c]:a.remote[r*a.n+c-cut];
++            float b=0.f;
++            b+=wt.x*a0;b+=wt.y*a1;b+=wt.z*a2;b+=wt.w*a3;
++            a.in[r*C+c]=a3;
++            const float y=b/(1.f+expf(-b));
++            f[r][t]=y;
++            if(t>=512)a.conv[r*C+c]=y;
++            a0=a1;a1=a2;a2=a3;
++        }
++    } else if(t<960){
++        const int r=(t-704)/64;
++        if(r<a.rows)gate[r][t%64]=a.remote[r*a.n+C+h*64+t%64-cut];
++    } else if(t<976){
++        const int j=(t-960)%4, r=(t-960)/4;
++        if(r<a.rows){
++            int off=r*96+(j?H+3*h+j-1:h);
++            float q=a.ab[off];
++            float y=j?1.f/(1.f+expf(-q)):expf(-expf(a.alog[h])*softplusf(q+a.bias[h]));
++            coeff[r][j]=y;
++            a.ab[off]=y;
++        }
++    }
++    const int pos=h*8192+v*128+x;
++    float s[2][4];
++#pragma unroll
++    for(int j=0;j<2;++j)
++#pragma unroll
++        for(int i=0;i<4;++i)s[j][i]=a.state[pos+j*4096+32*i];
++    __syncthreads();
++    if(v<4*a.rows) {
++        const int r=v/4, i=v%4;
++        float sum=0.f;
++#pragma unroll
++        for(int j=0;j<4;++j){float val=f[r][i*128+x+32*j];sum+=val*val;}
++        sum=warp_sum(sum);
++        if(!x)scale[r][i]=1.f/sqrtf(sum+1.e-6f);
++    }
++    __syncthreads();
++    if(t<512) {
++        const int c=t<W?h*W+t:3072+h*384+t-W;
++        for(int r=0;r<a.rows;++r){
++            const float a0=f[r][t]*scale[r][t/W];
++            f[r][t]=a0;
++            a.conv[r*C+c]=a0;
++        }
++    }
++    __syncthreads();
++    for(int r=0;r<a.rows;++r){
++#pragma unroll
++        for(int d=0;d<2;++d)
++#pragma unroll
++            for(int i=0;i<4;++i)s[d][i]*=coeff[r][0];
++#pragma unroll
++        for(int j=0;j<3;++j) {
++            float k[4];
++#pragma unroll
++            for(int i=0;i<4;++i)k[i]=f[r][128+j*128+x+i*32];
++#pragma unroll
++            for(int d=0;d<2;++d){
++                float dot=0.f;
++#pragma unroll
++                for(int i=0;i<4;++i)dot+=s[d][i]*k[i];
++                float delta=coeff[r][j+1]*(f[r][512+j*64+v+d*32]-warp_sum(dot));
++#pragma unroll
++                for(int i=0;i<4;++i)s[d][i]+=delta*k[i];
++            }
++        }
++#pragma unroll
++        for(int d=0;d<2;++d){
++            float dot=0.f;
++#pragma unroll
++            for(int i=0;i<4;++i)dot+=s[d][i]*f[r][x+i*32];
++            float result=warp_sum(dot)*(1.f/sqrtf(128.f));
++            if(!x)z[r][v+d*32]=result;
++        }
++    }
++#pragma unroll
++    for(int j=0;j<2;++j)
++#pragma unroll
++        for(int i=0;i<4;++i)a.next[pos+j*4096+32*i]=s[j][i];
++    __syncthreads();
++    if(v<a.rows){
++        float sum=0.f,b[2];
++#pragma unroll
++        for(int j=0;j<2;++j){
++            int c=x+j*32;
++            float g=gate[v][c];
++            b[j]=z[v][c]*(g/(1.f+expf(-g)));
++            sum+=b[j]*b[j];
++        }
++        float inv=1.f/sqrtf(warp_sum(sum)/64.f+a.eps);
++#pragma unroll
++        for(int j=0;j<2;++j){
++            const int c=h*64+x+j*32;
++            q8_1_put(b[j]*inv*a.norm[c],static_cast<Q81*>(a.codes),v*1536+c);
++        }
++    }
++}
++// Four independent CTAs own disjoint V slices. Replicating Q/K processing keeps the
++// register recurrence independent of remote blocks. Only slice 0 writes the Q/K tape.
++// The small second launch is the sole writer of the transformed coefficient tape.
++__device__ __forceinline__ float factor(const GridArgs& a,int h,int r,int j){
++    float b=a.ab[r*96+(j?24+h*3+j-1:h)];
++    return j?1.f/(1.f+expf(-b)):expf(-expf(a.alog[h])*softplusf(b+a.bias[h]));
++}
++__global__ void __launch_bounds__(512,2) quarters(GridArgs a) {
++    constexpr int L=18432,C=16896;
++    const int h=blockIdx.x/4, slice=blockIdx.x%4, t=threadIdx.x, x=t%32, v=t/32;
++    const int cut=L-a.n;
++    __shared__ float qk[4][512], vals[4][48], coeff[4][4], gate[4][16];
++    const int pos=h*8192+(slice*16+v)*128+x;
++    float s[4];
++#pragma unroll
++    for(int i=0;i<4;++i)s[i]=a.state[pos+i*32];
++    if(t<48){
++        int c=12288+h*192+(t/16)*64+slice*16+(t%16);
++        const float4 wt=reinterpret_cast<const float4*>(a.w)[c];
++        float a0=a.history[c],a1=a.history[C+c],a2=a.history[2*C+c];
++        for(int r=0;r<a.rows;++r){
++            float next=c<cut?a.proj[r*L+c]:a.remote[r*a.n+c-cut];
++            float b=0.f;
++            b+=wt.x*a0;b+=wt.y*a1;b+=wt.z*a2;b+=wt.w*next;
++            float y=b/(1.f+expf(-b));
++            a.in[r*C+c]=next;
++            vals[r][t]=y;
++            a.conv[r*C+c]=y;
++            a0=a1;a1=a2;a2=next;
++        }
++    }
++    if(t>=64 && t<64+16*a.rows){
++        int r=(t-64)/16;
++        gate[r][t%16]=a.remote[r*a.n+C+h*64+slice*16+t%16-cut];
++    }
++    if(t>=128 && t<128+4*a.rows)coeff[(t-128)/4][t%4]=factor(a,h,(t-128)/4,t%4);
++    if(v<4*a.rows){
++        const int r=v/4, q=v%4;
++        const int offset=q?3072+h*384+(q-1)*128:h*128;
++        float sum=0.f, tmp[4];
++#pragma unroll
++        for(int i=0;i<4;++i){
++            int c=offset+x+32*i;
++            const float4 w=reinterpret_cast<const float4*>(a.w)[c];
++            float b=0.f;
++            b+=w.x*(r<3?a.history[r*C+c]:a.proj[(r-3)*L+c]);
++            b+=w.y*(r<2?a.history[(r+1)*C+c]:a.proj[(r-2)*L+c]);
++            b+=w.z*(r<1?a.history[2*C+c]:a.proj[(r-1)*L+c]);
++            float raw=a.proj[r*L+c];
++            b+=w.w*raw;
++            if(!slice)a.in[r*C+c]=raw;
++            tmp[i]=b/(1.f+expf(-b));
++            sum+=tmp[i]*tmp[i];
++        }
++        // The reference uses lane zero's warp sum for every channel of this vector.
++        float inv=1.f/sqrtf(__shfl_sync(0xffffffffu,warp_sum(sum),0)+1.e-6f);
++#pragma unroll
++        for(int i=0;i<4;++i){
++            float y=tmp[i]*inv;
++            qk[r][q*128+x+32*i]=y;
++            if(!slice)a.conv[r*C+offset+x+32*i]=y;
++        }
++    }
++    __syncthreads();
++    for(int r=0;r<a.rows;++r) {
++#pragma unroll
++        for(int i=0;i<4;++i)s[i]*=coeff[r][0];
++#pragma unroll
++        for(int j=0;j<3;++j) {
++            float k[4], dot=0.f;
++#pragma unroll
++            for(int i=0;i<4;++i){
++                k[i]=qk[r][128+j*128+x+32*i];
++                dot+=s[i]*k[i];
++            }
++            float delta=coeff[r][j+1]*(vals[r][j*16+v]-warp_sum(dot));
++#pragma unroll
++            for(int i=0;i<4;++i)s[i]+=delta*k[i];
++        }
++        float dot=0.f;
++#pragma unroll
++        for(int i=0;i<4;++i)dot+=s[i]*qk[r][x+i*32];
++        float val=warp_sum(dot)*(1.f/sqrtf(128.f));
++        float g=gate[r][v];
++        if(!x)a.go[r*1536+h*64+slice*16+v]=val*(g/(1.f+expf(-g)));
++    }
++#pragma unroll
++    for(int i=0;i<4;++i)a.next[pos+i*32]=s[i];
++}
++__global__ void __launch_bounds__(128) finish_quarters(GridArgs a){
++    int h=4*blockIdx.x+threadIdx.x/32,r=blockIdx.y,x=threadIdx.x%32;
++    if(x<4){
++        int off=r*96+(x?24+h*3+x-1:h);
++        a.ab[off]=factor(a,h,r,x);
++    }
++    float b[2],sum=0.f;
++#pragma unroll
++    for(int d=0;d<2;++d){
++        b[d]=a.go[r*1536+h*64+d*32+x];
++        sum+=b[d]*b[d];
++    }
++    float inv=1.f/sqrtf(warp_sum(sum)/64.f+a.eps);
++#pragma unroll
++    for(int d=0;d<2;++d){
++        int c=h*64+x+d*32;
++        q8_1_put(b[d]*inv*a.norm[c],static_cast<Q81*>(a.codes),r*1536+c);
++    }
++}
+ __global__ void __launch_bounds__(512) recurrent(GridArgs a){
+     auto grid=cooperative_groups::this_grid();
+     __shared__ float buf[8*16*17];
+     constexpr int ld=18432,C=16896;
+@@ -994,8 +1213,22 @@
+ void grid_run(float* p,const float* remote,int n,const float* w,const float* hist,int rows,float* conv,float* in,float* ab,
+               const float* alog,const float* bias,const float* st,float* next,float* go,const float* norm,float eps,void* codes,
+               const uint8_t* output,float* upd,cudaStream_t stream){
+     fold::GridArgs a{p,remote,n,w,hist,rows,conv,in,ab,alog,bias,st,next,go,norm,eps,codes,output,upd};
++    if(!output && n>=1536 && n<=4608 && rows>=1 && rows<=4) {
++        static const int quarters=[](){
++            const char *q=std::getenv("NS_QUARTER_MASK");
++            return q?std::atoi(q):0;
++        }();
++        if (quarters & (1<<(rows-1))) {
++            fold::quarters<<<96,512,0,stream>>>(a);
++            if(auto e=cudaPeekAtLastError();e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));
++            fold::finish_quarters<<<dim3(6,rows),128,0,stream>>>(a);
++        } else fold::single_head<<<24,1024,0,stream>>>(a);
++        if(auto e=cudaPeekAtLastError();e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));
++        return;
++    }
++    if(!output)throw std::runtime_error("NS head fold geometry");
+     static thread_local int blocks=0;
+     if(!blocks){
+         int dev,sm,k,coop;
+         if(cudaGetDevice(&dev)!=cudaSuccess || cudaDeviceGetAttribute(&coop,cudaDevAttrCooperativeLaunch,dev)!=cudaSuccess || !coop ||
+@@ -1018,14 +1251,26 @@
+     __shared__ float buf[16*64];
+     mx_mmvq_stage<46,1,16,false,16,false,true,0,false,false,false,true>(w,x,y,
+         3072,rows,864,stride,blockIdx.x*16,0,threadIdx.x,buf);
+ }
+-template<int W,bool V,bool FOUR=false>
++// Ready tiles may share SMs with unrelated expert work. Keep identical dot, partial sums
++// and output addressing. Input publication is ordered by the helper compute stream.
++__global__ void __launch_bounds__(256,2) ready_tile(const uint32_t* local,const uint8_t* w,float* out,int n,int rows){
++    __shared__ float buf[8*16*9];
++    mx_mmvq_stage<46,1,8,false,16,false,true,0,false,false,true,false>(w,local,out,
++             3072,rows,864,n,blockIdx.x*16,0,threadIdx.x,buf);
++}
++template<int W,bool V,bool FOUR=false,bool SPREAD=false>
+ __global__ void __launch_bounds__((32*W),2) helper_loop(const uint4* src,uint4* local,const uint8_t* w,float* out,int n,int rows){
+     auto g=cooperative_groups::this_grid();
+     __shared__ float buf[FOUR ? 64*W : 8*16*(W+1)];
+     int tid=threadIdx.x;
+-    for(int i=blockIdx.x*(32*W)+tid;i<rows*216;i+=gridDim.x*(32*W))local[i]=src[i];
++    if constexpr(SPREAD) {
++        // With <=4 rows there are <=27 512-byte chunks. Spread them among SMs before the grid fence.
++        if(tid<32)for(int i=blockIdx.x*32+tid;i<rows*216;i+=gridDim.x*32)local[i]=src[i];
++    } else {
++        for(int i=blockIdx.x*(32*W)+tid;i<rows*216;i+=gridDim.x*(32*W))local[i]=src[i];
++    }
+     g.sync();
+     for(int tile=blockIdx.x;tile<n/16;tile+=gridDim.x){
+         mx_mmvq_stage<46,1,W,false,16,false,true,0,false,false,V,FOUR>(w,reinterpret_cast<const uint32_t*>(local),out,
+              3072,rows,864,n,tile*16,0,tid,buf);
+@@ -1067,8 +1312,28 @@
+     static const int reduced=[](){auto p=std::getenv("NS_FOUR");return p?std::atoi(p):0;}();
+     const bool narrow=(reduced==2 && mode==2);
+     if(narrow && (rows<1 || rows>4))throw std::runtime_error("NS_FOUR invalid width");
+     auto fn=narrow?fold::helper_loop<8,true,true>:mode==2?fold::helper_loop<8,true>:mode==1?fold::helper_loop<16,true>:fold::helper_loop<16,false>;
++    static const int feed=[](){
++        auto p=std::getenv("NS_TILE_FEED");int value=p?std::atoi(p):0;
++        std::fprintf(stderr,"NS tile feed mode=%d enabled\n",value);
++        return value;
++    }();
++    if(feed && mode==2 && !narrow && n>0 && n%16==0 && rows>=1 && rows<=4) {
++        if(feed==1 || feed==2){
++            constexpr int bytes=3072/32*36;
++            if(feed==1)move_rows(src,local,bytes,bytes,rows,stream);
++            else {
++                // Both the device pointer and its pinned host alias point at the same input.
++                cudaError_t copy=cudaMemcpyAsync(local,src,(size_t)bytes*rows,cudaMemcpyDefault,stream);
++                if(copy!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(copy));
++            }
++            fold::ready_tile<<<n/16,256,0,stream>>>(static_cast<const uint32_t*>(local),w,static_cast<float*>(dst),n,rows);
++            if(auto e=cudaPeekAtLastError();e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));
++            return;
++        }
++        if(feed==3)fn=fold::helper_loop<8,true,false,true>;
++    }
+     static thread_local int blocks=0;
+     if(!blocks){
+         int dev,sm,k;
+         if(cudaGetDevice(&dev)!=cudaSuccess || cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,dev)!=cudaSuccess ||
+--- a/session_forward.cpp
++++ b/session_forward.cpp
+@@ -377,8 +377,32 @@
+         } else {
+             float* in = rec_in_ + (size_t) b.state * stride * cc;
+             float* conv = rec_conv_ + (size_t) b.state * stride * cc;
+             static const int grid=[](){auto p=std::getenv("NS_GRID");return p?std::atoi(p):0;}();
++            static const int fused=[](){
++                const char* p=std::getenv("NS_SINGLE_MASK");const int one=p?std::atoi(p):0;
++                const char* q=std::getenv("NS_QUARTER_MASK");const int four=q?std::atoi(q):0;
++                if((one & four) || one<0 || one>15 || four<0 || four>15)
++                    throw std::runtime_error("invalid NS head masks");
++                const int mode=one|four;
++                std::fprintf(stderr,"NS head fold mode=%d selected\n",mode);
++                return mode;
++            }();
++            if(fused && grid==2 && remote && fold_ok && !use_prep && rows>=1 && rows<=4 && !join_pending_ && !w.prompt_rows(rows) &&
++               E==3072 && abw==96 && !b.gdp.out.paired && b.gdp.out.K==1536 && b.gdp.out.rows==3072 &&
++               !touched(w,At::Out) && !touched(w,At::OutAfter) && w.xq && remote_n>=1536 && remote_n<=4608 &&
++               reinterpret_cast<uintptr_t>(b.gdp.conv)%16==0 && (fused & (1<<(rows-1)))) {
++                static unsigned seen=0;
++                if(!(seen&(1u<<rows))){
++                    std::fprintf(stderr,"NS head fold launch rows=%d\n",rows);
++                    seen|=1u<<rows;
++                }
++                asym::grid_run(w.proj,remote,remote_n,b.gdp.conv,cst,rows,conv,in,ab,b.gdp.a_log,b.gdp.dt_bias,
++                    st,rows==1?st:gs_win_+(size_t)b.state*sf,w.go,b.gdp.norm,g_.rms_eps,w.xq,nullptr,w.upd,stream_);
++                bk::pdl_state().plain=1;
++                mx8(w,b.gdp.out,nullptr,rows,w.upd);
++                return;
++            }
+             if(grid==1 && remote && fold_ok && !use_prep && rows>=1 && rows<=4 && !join_pending_ && !w.prompt_rows(rows) &&
+                E==3072 && abw==96 && !b.gdp.out.paired && b.gdp.out.K==1536 && b.gdp.out.rows==3072 &&
+                !touched(w,At::Out) && !touched(w,At::OutAfter) && w.xq){
+                 asym::grid_run(w.proj,remote,remote_n,b.gdp.conv,cst,rows,conv,in,ab,b.gdp.a_log,b.gdp.dt_bias,
