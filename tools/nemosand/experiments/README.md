@@ -43,3 +43,7 @@ done
 ```
 
 The measured-width model with tie wins, free drafting and a perfect top-129 selector reaches 723.60 conversation and 627.22 prose tokens/s at widths 4–16. Including the shorter widths gives 729.81 and 640.91. These figures apply only to the frozen draft ranks, stated costs and captured prompts.
+
+## Earlier expert merge
+
+[Schedule experiment and verification](early-merge/README.md) covers the two-stream merge, trial order, output checks and remaining verification cost.
