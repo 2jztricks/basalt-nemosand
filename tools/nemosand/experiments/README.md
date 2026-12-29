@@ -51,3 +51,7 @@ The measured-width model with tie wins, free drafting and a perfect top-129 sele
 ## Cooperative grids
 
 [Dual-GPU verification and state replay](cooperative-grid/README.md) compares primary and helper grids against the earlier merge control.
+
+## Helper projection layout
+
+[Vector loads in the cooperative helper grid](helper-vector/README.md) compares two CUDA schedules and checks the physical lane mapping.
