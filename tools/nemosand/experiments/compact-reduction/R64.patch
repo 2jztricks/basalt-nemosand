@@ -1,0 +1,69 @@
+--- a/rows.cu
++++ b/rows.cu
+@@ -1014,6 +1014,23 @@
+ namespace basalt::models::mistral5::asym {
+ namespace fold {
+ // A grid on the helper stages the compact activation once, then reuses it across output tiles.
++template<int K,int STAGE>
++__global__ void __launch_bounds__(512,2) short_mx(const uint8_t* w,const uint32_t* x,float* y,int stride,int rows){
++    __shared__ float sm[16*64];
++    ::basalt::kernels::pdl_launch_dependents();
++    if constexpr(STAGE==0) {
++        if constexpr(K==1536) {
++            const int row=blockIdx.x*16+(threadIdx.x>>5);
++            const int off=(threadIdx.x&31)*128;
++            if(off<1584)asm volatile("prefetch.global.L2 [%0];" :: "l"(w+row*1584+off));
++        }
++        ::basalt::kernels::pdl_wait();
++    }
++    // With STAGE=1 the dot kernel fetches only the immutable first weight
++    // fragments before pdl_wait. All reads of freshly written activations follow it.
++    mx_mmvq_stage<46,1,16,false,16,false,true,STAGE,false,false,false,true>(w,x,y,
++        K,rows,K/32*9,stride,blockIdx.x*16,0,threadIdx.x,sm);
++}
+ __global__ void __launch_bounds__(512,2) four_main(const uint8_t* w,const uint32_t* x,float* y,int stride,int rows){
+     __shared__ float buf[16*64];
+     mx_mmvq_stage<46,1,16,false,16,false,true,0,false,false,false,true>(w,x,y,
+@@ -1054,6 +1071,17 @@
+         }
+     }
+ }
++}
++void short_pdl(const void* w,const void* x,float* y,int k,int n,int rows,int mode,cudaStream_t st) {
++    static thread_local unsigned seen=0;
++    unsigned bit=k==1536?1:k==3072?2:4;
++    if(!(seen&bit)){std::fprintf(stderr,"NS_NARROW mode=%d K=%d n=%d rows=%d\n",mode,k,n,rows);seen|=bit;}
++    auto fn = k==1536 ? (mode==2?fold::short_mx<1536,1>:fold::short_mx<1536,0>)
++            : k==3072 ? (mode==2?fold::short_mx<3072,1>:fold::short_mx<3072,0>)
++            : (mode==2?fold::short_mx<4096,1>:fold::short_mx<4096,0>);
++    ::basalt::kernels::launch_pdl(fn,dim3(n/16),dim3(512),0,st,
++        static_cast<const uint8_t*>(w),static_cast<const uint32_t*>(x),y,n,rows);
++    if(cudaPeekAtLastError()!=cudaSuccess)throw std::runtime_error("NS_NARROW projection failed");
+ }
+ void four_grid(const void* w,const void* q,float* y,int n,int ld,int rows,cudaStream_t st) {
+     static thread_local bool seen=false;
+--- a/session_forward.cpp
++++ b/session_forward.cpp
+@@ -293,6 +293,12 @@
+         bk::native_mxfp8_mmvq_packed(m.w, w.xp, y, (int) m.K, (int) m.rows, rows, stream_);
+         return;
+     }
++    static const int narrow=[](){auto p=std::getenv("NS_NARROW");return p?std::atoi(p):0;}();
++    if (narrow && !w.prompt && rows>0 && rows<=4 && m.rows>0 && m.rows%16==0 && m.rows<=8192 &&
++        (m.K==1536 || m.K==3072 || m.K==4096)) {
++        asym::short_pdl(m.w,w.xq,y,int(m.K),int(m.rows),rows,narrow,stream_);
++        return;
++    }
+     bk::native_mxfp8_mmvq(m.w, w.xq, y, (int) m.K, (int) m.rows, rows, stream_);
+ }
+ 
+--- a/stripe.hpp
++++ b/stripe.hpp
+@@ -29,6 +29,7 @@
+ void branch_far(const uint8_t*,const uint8_t*,const void*,void*,float*,int,float,cudaStream_t);
+ void branch_finish(float*,const float*,const float*,int,cudaStream_t);
+ inline int grid_mode(){static const int m=[](){auto p=std::getenv("NS_GRID");return p?std::atoi(p):0;}();return m;}
++void short_pdl(const void*,const void*,float*,int,int,int,int,cudaStream_t);
+ void four_grid(const void*,const void*,float*,int,int,int,cudaStream_t);
+ void helper_grid(const void*,void*,const uint8_t*,void*,int,int,cudaStream_t);
+ void replay_grid(const float*,const float*,const float*,float*,float*,int,int,cudaStream_t);

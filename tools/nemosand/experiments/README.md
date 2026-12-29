@@ -55,3 +55,7 @@ The measured-width model with tie wins, free drafting and a perfect top-129 sele
 ## Helper projection layout
 
 [Vector loads in the cooperative helper grid](helper-vector/README.md) compares two CUDA schedules and checks the physical lane mapping.
+
+## Short-window reduction
+
+[Compact partial sums on the primary and helper](compact-reduction/README.md) compares four-column reductions and staggered weight reads under identical expert placement.
