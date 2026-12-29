@@ -1,0 +1,4 @@
+round,change,task,n_per_arm,unit,baseline,candidate,throughput_change_pct
+78,gate overlap,sample-conv,6,decode tokens/s,272.8575,271.54851,-0.4797
+78,gate overlap,sample-prose,6,decode tokens/s,271.31418,271.16704,-0.0542
+78,gate overlap,conv+prose,12,decode tokens/s,272.08365,271.35764,-0.2668

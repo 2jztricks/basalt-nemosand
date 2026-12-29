@@ -1,0 +1,7 @@
+round,variant,order,task,n,faster,throughput_change_pct
+78,gate overlap,r,sample-conv,3,0,-0.5121
+78,gate overlap,r,sample-prose,3,2,0.0196
+78,gate overlap,r,conv+prose,6,2,-0.2467
+78,gate overlap,t,sample-conv,3,0,-0.4472
+78,gate overlap,t,sample-prose,3,0,-0.1278
+78,gate overlap,t,conv+prose,6,0,-0.287

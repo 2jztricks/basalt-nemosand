@@ -67,3 +67,5 @@ The measured-width model with tie wins, free drafting and a perfect top-129 sele
 ## Verification by width
 
 [Warp reductions and Engram overlap](warp-sums/README.md) compares two CUDA reductions and two changes for wider windows. Includes the mixed-request stall and separate long-context checks.
+
+[Basalt 0.12 gate overlap](gate-overlap/README.md) isolates the output projection launch change and checks which release optimizations apply to two unequal GPUs.
