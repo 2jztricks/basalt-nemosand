@@ -1,0 +1,177 @@
+--- a/streams.cu
++++ b/streams.cu
+@@ -297,6 +297,7 @@
+ #include <dlfcn.h>
+ #include <chrono>
+ #include "early_donor.hpp"
++#include <exception>
+ #include <vector>
+ #include <fstream>
+ namespace basalt::models::mistral5 {
+@@ -402,6 +403,12 @@
+ void ck(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(std::string("NS ")+cudaGetErrorString(e));}
+ using Gather=void(*)(float*,const int32_t*,const int32_t*,int64_t,int,int);
+ struct Bridge {
++ int overlap=0;bool live=false;
++ cudaStream_t side{};
++ cudaEvent_t previous{},copied{};
++ float *late=nullptr,*target=nullptr,*baseline=nullptr;
++ std::exception_ptr error;
++ unsigned *counters=nullptr;
+  int lazy=0;
+  float* shadow=nullptr;
+  unsigned* stats=nullptr;
+@@ -527,6 +534,21 @@
+   };
+   upload((void**)&w,"NEMOSAND_KV_BIN",N*N*2,N*N*2);
+   upload((void**)&g,"NEMOSAND_GATE_BIN",2*D*4,D*4);
++  if(auto* mode=getenv("NS_DONOR_SIDE"))overlap=std::atoi(mode);
++  if(overlap){
++   if(lazy!=1 || overlap<1 || overlap>3)throw std::runtime_error("M4 overlap mode");
++   ck(cudaStreamCreateWithFlags(&side,cudaStreamNonBlocking));
++   ck(cudaEventCreateWithFlags(&previous,cudaEventDisableTiming));
++   ck(cudaEventCreateWithFlags(&copied,cudaEventDisableTiming));
++   ck(cudaMallocHost(&late,4*N*sizeof(float)));
++   if(overlap==2){
++    ck(cudaMallocHost(&baseline,4*N*sizeof(float)));
++    ck(cudaMalloc(&target,4*N*sizeof(float)));
++    ck(cudaMalloc(&counters,3*sizeof(unsigned)));
++    ck(cudaMemset(counters,0,3*sizeof(unsigned)));
++   }
++  }
++  fprintf(stderr,"NS donor side mode=%d\n",overlap);
+   fprintf(stderr,"NS lazy value mode=%d\n",lazy);
+   if(getenv("NS_ABLATE"))alpha=0;
+   fprintf(stderr,"NS M4 GPU ready alpha=%g\n",alpha);
+@@ -540,6 +562,21 @@
+  }
+ };
+ Bridge* bridge=nullptr;
++__global__ void side_check(const float* a,const float* b,int n,unsigned* c){
++ int diff=0;
++ for(int k=threadIdx.x;k<n*N;k+=blockDim.x)
++  diff+=__float_as_uint(a[k])!=__float_as_uint(b[k]);
++ if(diff)atomicAdd(c+2,diff);
++ if(threadIdx.x==0){++c[0];c[1]+=n;}
++}
++// No CUDA calls from the host function. Its only effect is staging exact donor rows.
++// In particular, lazy==2 (which would copy audit counters) is disallowed above.
++static void CUDART_CB fill(void* raw){
++ auto& a=*static_cast<Bridge*>(raw);
++ try{a.rows(a.late,0,a.count);}
++ catch(...){std::memset(a.late,0,a.count*N*sizeof(float));a.error=std::current_exception();}
++}
++
+ }
+ void ns_cancel_ahead(){
+  using namespace nsm4;
+@@ -582,12 +619,57 @@
+  using namespace nsm4;
+  if(!t||p<0||size_t(p)>history.size())throw std::runtime_error("NS invalid text history");
+  if(!bridge)bridge=new Bridge;
+- auto& a=*bridge;a.h=history.data();a.t=t;a.off=off;a.count=n;a.p=p;a.copy(0,st);
++ auto& a=*bridge;a.live=false;a.h=history.data();a.t=t;a.off=off;a.count=n;a.p=p;a.copy(0,st);
++}
++void ns_decode_stage(const std::vector<int32_t>& history,const int32_t* tokens,int64_t p,int n,cudaStream_t st){
++ using namespace nsm4;
++ if(!bridge || !bridge->overlap || n>4){ns_stage(history,tokens,p,0,n,st);return;}
++ if(!tokens || p<0 || size_t(p)>history.size() || n<1)throw std::runtime_error("M4 side invalid history");
++ auto& a=*bridge;
++ if(a.live)throw std::runtime_error("M4 side still active");
++ a.h=history.data();a.t=tokens;a.off=0;a.count=n;a.p=p;a.live=true;a.error={};
++ try{
++  if(a.overlap==2){
++   a.gather(a.baseline,a.h,tokens,p,0,n);
++   ck(cudaMemcpyAsync(a.target,a.baseline,n*N*sizeof(float),cudaMemcpyHostToDevice,st));
++  }
++  ck(cudaEventRecord(a.previous,st));
++  ck(cudaStreamWaitEvent(a.side,a.previous,0));
++  ck(cudaLaunchHostFunc(a.side,fill,&a));
++  ck(cudaMemcpyAsync(a.dev,a.late,n*N*sizeof(float),cudaMemcpyHostToDevice,a.side));
++  if(a.overlap==3){
++   if(n==1)project<1><<<D/4,128,0,a.side>>>(a.w,(float2*)a.dev,a.res,n);
++   else project<4><<<D/4,128,0,a.side>>>(a.w,(float2*)a.dev,a.res,n);
++   ck(cudaGetLastError());
++  }
++  ck(cudaEventRecord(a.copied,a.side));
++ }catch(...){(void)cudaStreamSynchronize(a.side);a.live=false;throw;}
++}
++void ns_decode_fence(cudaStream_t st){
++ using namespace nsm4;
++ if(!bridge||!bridge->live)return;
++ auto& a=*bridge;
++ ck(cudaEventSynchronize(a.copied));
++ a.live=false;
++ if(a.error)std::rethrow_exception(a.error);
++ if(a.overlap==2){
++  unsigned v[3]{};
++  ck(cudaStreamSynchronize(st));
++  ck(cudaMemcpy(v,a.counters,sizeof(v),cudaMemcpyDeviceToHost));
++  if(v[0]%64==0)fprintf(stderr,"NS side checked windows=%u rows=%u wrong=%u\n",v[0],v[1],v[2]);
++  if(v[2])throw std::runtime_error("M4 side mismatch");
++ }
+ }
+ void ns_apply(float*s,int n,int width,float eps,cudaStream_t st){
+  using namespace nsm4;
+  if(!bridge||width!=D||n!=bridge->count)throw std::runtime_error("NS wrong shape");
+  auto& a=*bridge;
++ if(a.live){
++  cudaStreamCaptureStatus status;
++  ck(cudaStreamIsCapturing(st,&status));
++  ck(cudaStreamWaitEvent(st,a.copied,status==cudaStreamCaptureStatusActive?cudaEventWaitExternal:0));
++  if(a.overlap==2)side_check<<<1,256,0,st>>>(a.target,a.dev,n,a.counters);
++ }
+  for(int j=0;j<n;j+=C){
+   if(j)a.copy(j,st);
+   int r=std::min(C,n-j);
+@@ -595,8 +677,10 @@
+    float* state=s+j*3*D;
+    float* c=a.res+4*N;
+    int grid=(a.lazy==2?N:D)/4;
+-   if(r==1)project<1><<<grid,128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
+-   else project<4><<<grid,128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
++   if(!a.live || a.overlap!=3){
++    if(r==1)project<1><<<grid,128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
++    else project<4><<<grid,128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
++   }
+    if(a.lazy==2){
+     ck(cudaMemcpyAsync(a.shadow,state,r*3*D*sizeof(float),cudaMemcpyDeviceToDevice,st));
+     gate<<<r,256,0,st>>>(a.shadow,a.res,a.g,eps,a.alpha);
+--- a/session_forward.cpp
++++ b/session_forward.cpp
+@@ -126,7 +126,8 @@
+     static const int mode=[](){const char* v=std::getenv("NS_MK_MASK");return v?std::atoi(v):0;}();
+     return mode;
+ }
+-void ns_stage(const std::vector<int32_t>&,const int32_t*,int64_t,int,int,cudaStream_t);
++void ns_decode_stage(const std::vector<int32_t>&,const int32_t*,int64_t,int,cudaStream_t);
++void ns_decode_fence(cudaStream_t);
+ void ns_apply(float*,int,int,float,cudaStream_t);
+
+ #else
+@@ -167,9 +168,12 @@
+     if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) return false;
+ #ifdef BASALT_NEMOSAND_M4
+     if (embeds) {err="M4 text only";return false;}
+-    ns_stage(hist_,tokens,pos0,0,rows,stream_);
++    // Stage normal inputs first so the side job cannot outlive a failure in stage().
++#endif
++    stage(w_, tokens, rows, pos0);
++#ifdef BASALT_NEMOSAND_M4
++    ns_decode_stage(hist_,tokens,pos0,rows,stream_);
+ #endif  // BASALT_NEMOSAND_M4
+-    stage(w_, tokens, rows, pos0);
+     if(asym::stripe && asym::stripe->trace_on())asym::stripe->begin(rows,stream_);
+     nsclock::add(1,pos0,rows);
+     const int64_t keys = keys_of(pos0 + rows - 1);
+@@ -238,6 +242,10 @@
+     ex->issue_copies();
+     ex->end_window(rows, stream_);
+     nsclock::add(3,pos0,rows);
++#ifdef BASALT_NEMOSAND_M4
++    try{ns_decode_fence(stream_);}
++    catch(const std::exception& e){err=e.what();return false;}
++#endif
+     if(ok && prep.mode==2 && !prep.check(stream_)) {err="R10 preparation differs";return false;}
+     head_exact_ = head == 0 || !vhead;
+     win_pos_ = pos0;

@@ -59,3 +59,7 @@ The measured-width model with tie wins, free drafting and a perfect top-129 sele
 ## Short-window reduction
 
 [Compact partial sums on the primary and helper](compact-reduction/README.md) compares four-column reductions and staggered weight reads under identical expert placement.
+
+## Engram verification
+
+[Deferred value projection and concurrent donor lookup](deferred-m4/README.md) measures exact zero gates, graph dependencies and verification time on two unequal GPUs.

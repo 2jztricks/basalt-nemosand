@@ -1,0 +1,188 @@
+--- a/streams.cu
++++ b/streams.cu
+@@ -295,6 +295,8 @@
+ #ifdef BASALT_NEMOSAND_M4
+
+ #include <dlfcn.h>
++#include <chrono>
++#include "early_donor.hpp"
+ #include <vector>
+ #include <fstream>
+ namespace basalt::models::mistral5 {
+@@ -346,7 +348,91 @@
+  int off,count,ring=0;
+  int64_t p;
+  float alpha=.80f;
++ using Clock=std::chrono::steady_clock;
++ static long long nanos(Clock::time_point t){return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-t).count();}
++ DonorPrefix pre;
++ int grants=0,expected=0;
++ bool audit=false,armed=false,disabled=false;
++ cudaError_t issue=cudaSuccess;
++ int32_t* picked=nullptr;
++ int32_t head_id=0;
++ int64_t head_pos=-1;
++ cudaEvent_t published[2]{};
++ alignas(64) float ready[DonorPrefix::limit*N]{};
++ alignas(64) float checked[DonorPrefix::limit*N]{};
++ long long windows=0,issued=0,used=0,allrows=0,checkedRows=0,earlyNs=0,exposedNs=0,eventNs=0,waitNs=0;
++ void configure(){
++  auto s=getenv("NS_ENGRAM_AHEAD");
++  grants=s?std::max(0,std::min(3,atoi(s))):0;
++  audit=getenv("NS_ENGRAM_AUDIT")!=nullptr;
++  if(grants>=2){
++   ck(cudaMallocHost(&picked,2*sizeof(int32_t)));
++   for(auto& ev:published)ck(cudaEventCreateWithFlags(&ev,cudaEventDisableTiming));
++  }
++  fprintf(stderr,"NS early donor grants=%d audit=%d\n",grants,(int)audit);
++ }
++ void arm(int32_t token,int64_t pos,int n){
++  pre.reset();armed=false;
++  if(disabled)return;
++  armed=grants>0&&n>0;
++  head_id=token;head_pos=pos;
++  expected=std::min(n,grants);
++  if(picked)picked[0]=picked[1]=-1;
++ }
++ void publish(const int32_t* id,int j,int n,cudaStream_t st) {
++  // The final token can no longer hide work behind another draft step.
++  if(disabled||j+1>=grants||j+1>=n)return;
++  // Do not unwind a graph mid-capture. Let capture_or_direct end it.
++  // Never rely on the event again, even if a partially recorded graph is retained.
++  cudaStreamCaptureStatus status;
++  issue=cudaMemcpyAsync(picked+j,id,sizeof(int32_t),cudaMemcpyDeviceToHost,st);
++  if(issue==cudaSuccess)issue=cudaStreamIsCapturing(st,&status);
++  if(issue==cudaSuccess)issue=status==cudaStreamCaptureStatusActive
++   ?cudaEventRecordWithFlags(published[j],st,cudaEventRecordExternal)
++   :cudaEventRecord(published[j],st);
++  if(issue!=cudaSuccess){disabled=true;armed=false;pre.reset();}
++ }
++ void collect(const std::vector<int32_t>& history){
++  if(!armed)return;
++  armed=false;
++  if(head_pos<0||size_t(head_pos)>history.size())return;
++  pre.start(history.data(),head_pos,head_id);
++  for(int j=0;j<expected;j++){
++   if(j){
++    auto start=Clock::now();
++    ck(cudaEventSynchronize(published[j-1]));
++    eventNs+=nanos(start);
++    const int32_t id=picked[j-1];
++    if(id<0||id>=262144)break;
++    pre.ids[j]=id;
++   }
++   auto start=Clock::now();
++   gather(ready+j*N,history.data(),pre.ids,pre.pos,j,1);
++   earlyNs+=nanos(start);++pre.valid;++issued;
++  }
++ }
++ void rows(float* dst,int j,int n){
++  auto begin=Clock::now();
++  const int m=j==0?pre.match(h,t,p,off,n):0;
++  pre.reset();
++  if(m){
++   if(audit){
++    gather(checked,h,t,p,off,m);
++    if(std::memcmp(ready,checked,size_t(m)*N*sizeof(float)))throw std::runtime_error("M4 early donor mismatch");
++    checkedRows+=m;
++   }
++   std::memcpy(dst,ready,size_t(m)*N*sizeof(float));
++  }
++  if(n>m)gather(dst+size_t(m)*N,h,t,p,off+j+m,n-m);
++  exposedNs+=nanos(begin);used+=m;allrows+=n;
++  if(++windows%256==0)report();
++ }
++ void report(){
++  fprintf(stderr,"NS early stats grants=%d windows=%lld issued=%lld used=%lld rows=%lld checked=%lld ahead_ns=%lld exposed_ns=%lld event_ns=%lld sync_ns=%lld\n",
++   grants,windows,issued,used,allrows,checkedRows,earlyNs,exposedNs,eventNs,waitNs);
++ }
+  Bridge(){
++  configure();
+   auto path=[](const char* k){auto v=getenv(k);if(!v)throw std::runtime_error(k);return v;};
+   auto lib=dlopen(path("NS_LIB"),RTLD_NOW|RTLD_LOCAL);
+   if(!lib)throw std::runtime_error(dlerror());
+@@ -366,12 +452,49 @@
+  void copy(int j,cudaStream_t st){
+   int k=ring;ring=(ring+1)%3;int r=std::min(C,count-j);
+   ck(cudaEventSynchronize(done[k]));
+-  gather(host[k],h,t,p,off+j,r);
++  rows(host[k],j,r);
+   ck(cudaMemcpyAsync(dev,host[k],r*N*4,cudaMemcpyHostToDevice,st));
+   ck(cudaEventRecord(done[k],st));
+  }
+ };
+ Bridge* bridge=nullptr;
++}
++void ns_cancel_ahead(){
++ using namespace nsm4;
++ if(!bridge)return;
++ bridge->issue=cudaSuccess;
++ bridge->pre.reset();
++ bridge->armed=false;
++ bridge->disabled=true;
++}
++void ns_arm(int32_t token,int64_t pos,int n){
++ if(nsm4::bridge)nsm4::bridge->arm(token,pos,n);
++}
++void ns_publish(const int32_t* id,int j,int n,cudaStream_t stream){
++ if(nsm4::bridge)nsm4::bridge->publish(id,j,n,stream);
++}
++cudaError_t ns_wait(const std::vector<int32_t>& history,cudaStream_t st){
++ using namespace nsm4;
++ if(!bridge)return cudaStreamSynchronize(st);
++ cudaError_t result=bridge->issue;
++ bridge->issue=cudaSuccess;
++ try {
++  if(result==cudaSuccess)bridge->collect(history);
++ } catch(...) {
++  result=cudaErrorUnknown;
++ }
++ // Drain outstanding copies before reusing any host storage, including on failure.
++ auto begin=Bridge::Clock::now();
++ auto status=cudaStreamSynchronize(st);
++ bridge->waitNs+=Bridge::nanos(begin);
++ if(status!=cudaSuccess||result!=cudaSuccess){
++  bridge->pre.reset();
++  bridge->disabled=true;
++  bridge->armed=false;
++  fprintf(stderr,"NS early donor disabled after failure, issue=%d sync=%d\n",(int)result,(int)status);
++  return status!=cudaSuccess?status:result;
++ }
++ return cudaSuccess;
+ }
+ void ns_stage(const std::vector<int32_t>& history,const int32_t*t,int64_t p,int off,int n,cudaStream_t st){
+  using namespace nsm4;
+--- /dev/null
++++ b/early_donor.hpp
+@@ -0,0 +1,31 @@
++#pragma once
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstring>
++
++namespace basalt::models::mistral5::nsm4 {
++// One synchronous request. Only consume a contiguous prefix of verified donor inputs.
++// Exactly seven earlier IDs can enter the tokenizer for the first row.
++struct DonorPrefix {
++    static constexpr int limit=3;
++    int64_t pos=-1;
++    int valid=0;
++    int32_t prior[7]{}, ids[limit]{};
++    void reset(){pos=-1;valid=0;}
++    void start(const int32_t* h,int64_t p,int32_t anchor) {
++        pos=p;valid=0;
++        int n=(int)std::min<int64_t>(7,p);
++        if(n)std::memcpy(prior,h+p-n,n*sizeof(int32_t));
++        ids[0]=anchor;
++    }
++    int match(const int32_t* h,const int32_t* t,int64_t p,int off,int n)const{
++        if(valid<=0||pos!=p||p<0||off!=0||n<=0)return 0;
++        int k=(int)std::min<int64_t>(7,p);
++        if(k&&std::memcmp(prior,h+p-k,k*sizeof(int32_t)))return 0;
++        int j=0;
++        while(j<n&&j<valid&&t[j]==ids[j])++j;
++        return j;
++    }
++};
++}
