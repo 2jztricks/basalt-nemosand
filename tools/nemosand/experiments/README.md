@@ -63,3 +63,7 @@ The measured-width model with tie wins, free drafting and a perfect top-129 sele
 ## Engram verification
 
 [Deferred value projection and concurrent donor lookup](deferred-m4/README.md) measures exact zero gates, graph dependencies and verification time on two unequal GPUs.
+
+## Verification by width
+
+[Warp reductions and Engram overlap](warp-sums/README.md) compares two CUDA reductions and two changes for wider windows. Includes the mixed-request stall and separate long-context checks.

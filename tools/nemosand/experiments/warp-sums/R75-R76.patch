@@ -1,0 +1,78 @@
+--- a/streams.cu
++++ b/streams.cu
+@@ -403,7 +403,7 @@
+ void ck(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(std::string("NS ")+cudaGetErrorString(e));}
+ using Gather=void(*)(float*,const int32_t*,const int32_t*,int64_t,int,int);
+ struct Bridge {
+- int overlap=0;bool live=false;
++ int overlap=0, donor_rows=4;bool live=false, recheck=false;
+  cudaStream_t side{};
+  cudaEvent_t previous{},copied{};
+  float *late=nullptr,*target=nullptr,*baseline=nullptr;
+@@ -540,7 +540,17 @@
+    ck(cudaStreamCreateWithFlags(&side,cudaStreamNonBlocking));
+    ck(cudaEventCreateWithFlags(&previous,cudaEventDisableTiming));
+    ck(cudaEventCreateWithFlags(&copied,cudaEventDisableTiming));
+-   ck(cudaMallocHost(&late,4*N*sizeof(float)));
++   if(auto* arg=getenv("NS_DONOR_EXTEND"))donor_rows=std::atoi(arg);
++   if(donor_rows!=4 && (donor_rows<5 || donor_rows>32 || overlap!=3))
++    throw std::runtime_error("M4 invalid row limit");
++   recheck=donor_rows>4 && getenv("NS_DONOR_RECHECK")!=nullptr;
++   if(recheck){
++    ck(cudaMalloc(&target,donor_rows*N*sizeof(float)));
++    ck(cudaMalloc(&counters,3*sizeof(unsigned)));
++    ck(cudaMemset(counters,0,3*sizeof(unsigned)));
++   }
++   fprintf(stderr,"NS_M4_EXT rows=%d audit=%d\n",donor_rows,int(recheck));
++   ck(cudaMallocHost(&late,donor_rows*N*sizeof(float)));
+    if(overlap==2){
+     ck(cudaMallocHost(&baseline,4*N*sizeof(float)));
+     ck(cudaMalloc(&target,4*N*sizeof(float)));
+@@ -623,7 +633,7 @@
+ }
+ void ns_decode_stage(const std::vector<int32_t>& history,const int32_t* tokens,int64_t p,int n,cudaStream_t st){
+  using namespace nsm4;
+- if(!bridge || !bridge->overlap || n>4){ns_stage(history,tokens,p,0,n,st);return;}
++ if(!bridge || !bridge->overlap || n>bridge->donor_rows){ns_stage(history,tokens,p,0,n,st);return;}
+  if(!tokens || p<0 || size_t(p)>history.size() || n<1)throw std::runtime_error("M4 side invalid history");
+  auto& a=*bridge;
+  if(a.live)throw std::runtime_error("M4 side still active");
+@@ -639,7 +649,9 @@
+   ck(cudaMemcpyAsync(a.dev,a.late,n*N*sizeof(float),cudaMemcpyHostToDevice,a.side));
+   if(a.overlap==3){
+    if(n==1)project<1><<<D/4,128,0,a.side>>>(a.w,(float2*)a.dev,a.res,n);
+-   else project<4><<<D/4,128,0,a.side>>>(a.w,(float2*)a.dev,a.res,n);
++   else if(n<=4)project<4><<<D/4,128,0,a.side>>>(a.w,(float2*)a.dev,a.res,n);
++   // Larger windows require both halves. Preserve the existing eight-row launch and reduction.
++   else project<8><<<dim3(N/4,(n+7)/8),128,0,a.side>>>(a.w,(float2*)a.dev,a.res,n);
+    ck(cudaGetLastError());
+   }
+   ck(cudaEventRecord(a.copied,a.side));
+@@ -652,11 +664,11 @@
+  ck(cudaEventSynchronize(a.copied));
+  a.live=false;
+  if(a.error)std::rethrow_exception(a.error);
+- if(a.overlap==2){
++ if(a.overlap==2 || (a.recheck && a.count>4)){
+   unsigned v[3]{};
+   ck(cudaStreamSynchronize(st));
+   ck(cudaMemcpy(v,a.counters,sizeof(v),cudaMemcpyDeviceToHost));
+-  if(v[0]%64==0)fprintf(stderr,"NS side checked windows=%u rows=%u wrong=%u\n",v[0],v[1],v[2]);
++  if(v[0]%64==0 || (a.recheck && v[0]<=8))fprintf(stderr,"NS side checked windows=%u rows=%u wrong=%u\n",v[0],v[1],v[2]);
+   if(v[2])throw std::runtime_error("M4 side mismatch");
+  }
+ }
+@@ -694,7 +706,12 @@
+   }
+   if(r==1) project<1><<<N/4,128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
+   else if(r<=4) project<4><<<N/4,128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
+-  else project<8><<<dim3(N/4,(r+7)/8),128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
++  else if(a.live && a.overlap==3 && r<=a.donor_rows){
++   if(a.recheck){
++    project<8><<<dim3(N/4,(r+7)/8),128,0,st>>>(a.w,(float2*)a.dev,a.target,r);
++    side_check<<<1,256,0,st>>>(a.target,a.res,r,a.counters);
++   }
++  }else project<8><<<dim3(N/4,(r+7)/8),128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
+   gate<<<r,256,0,st>>>(s+j*D*3,a.res,a.g,eps,a.alpha);
+   ck(cudaGetLastError());
+  }

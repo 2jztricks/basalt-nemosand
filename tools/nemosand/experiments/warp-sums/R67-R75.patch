@@ -1,0 +1,241 @@
+--- a/session_forward.cpp
++++ b/session_forward.cpp
+@@ -165,6 +165,18 @@
+     nsclock::add(0,pos0,rows);
+     prep.init();
+     TierExperts* ex = m_.experts();
++    const bool wide=asym::stripe && asym::stripe->wide_enabled() && rows>4 && rows<=8;
++    static thread_local unsigned seen[9]={};
++    const bool diag=wide && ++seen[rows]<=5;
++    if(diag)std::fprintf(stderr,"NS_BAND enter rows=%d pos=%lld head=%d vhead=%d\n",rows,(long long)pos0,head,vhead);
++    const bool bypass=wide && asym::stripe->audit_enabled();
++    if(wide && !bypass && !embeds){
++        auto shape=single_window_graph_key(keys_of(pos0+rows-1),ex->all_on_card(),head,rows,vhead,adapter_>=0);
++        if(direct_.count(shape) && !graphs_.count(shape) && !nocapture_.count(shape)){
++            if(cudaStreamSynchronize(stream_)!=cudaSuccess){err="band prior work";return false;}
++            std::fprintf(stderr,"NS_BAND cold rows=%d head=%d\n",rows,head);
++        }
++    }
+     if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) return false;
+ #ifdef BASALT_NEMOSAND_M4
+     if (embeds) {err="M4 text only";return false;}
+@@ -188,7 +200,7 @@
+             auto it = graphs_.find(key);
+             if (it != graphs_.end()) {
+                 ok = it->second.launch(stream_, err);
+-            } else if (direct_.insert(key).second || nocapture_.count(key) != 0) {   // a shape's first window runs direct, as does one whose graph found no device memory
++            } else if (bypass || direct_.insert(key).second || nocapture_.count(key) != 0) {   // a shape's first window runs direct, as does one whose graph found no device memory
+                 embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+                 body(w_, rows, head, keys, true, -1, vhead);
+             } else {
+@@ -214,7 +226,10 @@
+                         throw;
+                     }
+                     using Priority = core::CapturedGraph::Priority;
+-                    ok = gr.end(stream_, err, Priority::Captured) && gr.launch(stream_, err);
++                    if(wide)std::fprintf(stderr,"NS_BAND end begin rows=%d\n",rows);
++                    ok=gr.end(stream_, err, Priority::Captured);
++                    if(wide)std::fprintf(stderr,"NS_BAND end done=%d rows=%d\n",int(ok),rows);
++                    if(ok)ok=gr.launch(stream_,err);
+                 }
+                 if (ok) {
+                     if(asym::stripe && asym::stripe->mirrors!=nmirror)std::fprintf(stderr,"NS_MIRROR window rows=%d sends=%u\n",rows,asym::stripe->mirrors-nmirror);
+@@ -237,6 +252,7 @@
+         err = e.what();
+         ok = false;
+     }
++    if(diag || !ok)std::fprintf(stderr,"NS_BAND submitted rows=%d ok=%d %s\n",rows,int(ok),ok?"":err.c_str());
+     if(asym::stripe && asym::stripe->trace_on())asym::stripe->end(stream_);
+     nsclock::add(2,pos0,rows);
+     ex->issue_copies();
+@@ -350,7 +366,7 @@
+         } else
+ #endif
+         {
+-            if (asym::stripe && window && !batch && !w.prompt && rows>=1 && rows<=4 &&
++            if (asym::stripe && window && !batch && !w.prompt && rows>=1 && rows<=8 &&
+                 !use_prep && E==3072 && abw==96 && lab==abw && asym::stripe->mapped(b.gdp.in,rows)) {
+                 if(!xq) bk::native_quantize_q8_1(w.xa,w.xq,E,rows,stream_);
+                 if(!asym::stripe->product(b.gdp.in,w.xq,w.proj,rows,stream_,w.xa,b.gdp.ab.w,ab,fold_ok?&remote:nullptr,&remote_n))
+@@ -982,12 +998,12 @@
+         const bool measure=timed && b.b.kind==Kind::Gdp && b.moe.layer>=0;
+         if(measure)asym::stripe->block(++recurrent,stream_);
+         if(asym::stripe && b.b.kind==Kind::Gdp && window && fork && xq && !w.prompt && E==3072 &&
+-           rows>=1 && rows<=4 && segs_.empty() && !prep.mode && !ns_projection())
++           rows>=1 && rows<=8 && segs_.empty() && !prep.mode && !ns_projection())
+             target=asym::stripe->mirror(b.gdp.in,rows);
+         if (b.moe.layer >= 0) {
+             step({b.moe.read, b.moe.norm, w.xr, nullptr}, attn, 2);
+             if (asym::stripe && b.b.kind==Kind::Gdp && window && fork && xq && !w.prompt &&
+-                rows>=1 && rows<=4 && segs_.empty() && !prep.mode && !ns_projection()) {
++                rows>=1 && rows<=8 && segs_.empty() && !prep.mode && !ns_projection()) {
+                 
+                 asym::stripe->start(b.gdp.in,w.xq,rows,stream_);
+                 bk::pdl_state().plain=1;
+--- a/rows.cu
++++ b/rows.cu
+@@ -221,7 +221,7 @@
+ }
+ void publish_step(float* streams, const float* u, const float* u2, const float* write, const float* retain,
+                   float max_forget, const StreamRead* reads, int n, float eps, int rows, void* copy, cudaStream_t st) {
+-    if(rows<=0 || rows>4 || n<1 || n>2 || !copy || !reads[n-1].out_q || (n==2 && reads[0].out_q))
++    if(rows<=0 || rows>8 || n<1 || n>2 || !copy || !reads[n-1].out_q || (n==2 && reads[0].out_q))
+         throw std::runtime_error("NS_JOINT invalid mirror");
+     StepArgs a{streams,u,u2,write,retain,max_forget,eps,3072,n,{},static_cast<Q81*>(copy)};
+     for(int j=0;j<n;++j)a.read[j]=reads[j];
+@@ -1161,3 +1161,33 @@
+     if(cudaPeekAtLastError()!=cudaSuccess)throw std::runtime_error("NS_ROUTE_GRID launch failed");
+ }
+ }
++
++namespace basalt::models::mistral5::asym {
++namespace {
++__global__ void compare_band8(const float* ref,const float* near,const float* far,int n,
++                              int rows,unsigned long long* total) {
++    constexpr int ld=18432;
++    const int i=blockDim.x*blockIdx.x+threadIdx.x;
++    const int r=i/ld,c=i%ld;
++    int bad=0;
++    if(r<rows){
++        const float got=c<ld-n?near[i]:far[r*n+c-(ld-n)];
++        bad=__float_as_uint(got)!=__float_as_uint(ref[i]);
++    }
++    const int mismatches=__syncthreads_count(bad);
++    if(!threadIdx.x && mismatches)atomicAdd(total+2,(unsigned long long)mismatches);
++    if(i==0){
++        atomicAdd(total,1ull);
++        atomicAdd(total+1,(unsigned long long)rows*ld);
++        atomicAdd(total+3+rows-5,1ull);
++    }
++}
++}
++void band_compare(const float* ref,const float* near,const float* far,int n,
++                  int rows,unsigned long long* total,cudaStream_t st) {
++    if(!far || n<=0 || n>=18432 || rows<5 || rows>8)
++        throw std::runtime_error("NS_BAND8 bad audit");
++    compare_band8<<<(rows*18432+255)/256,256,0,st>>>(ref,near,far,n,rows,total);
++    if(cudaPeekAtLastError()!=cudaSuccess)throw std::runtime_error("NS_BAND8 compare");
++}
++}
+--- a/stripe.hpp
++++ b/stripe.hpp
+@@ -18,6 +18,7 @@
+ 
+ namespace basalt::models::mistral5 {
+ namespace asym {
++void band_compare(const float*,const float*,const float*,int,int,unsigned long long*,cudaStream_t);
+ void publish_step(float*,const float*,const float*,const float*,const float*,float,const StreamRead*,int,float,int,void*,cudaStream_t);
+ void record(unsigned*,int,int,cudaStream_t);
+ void bring(const void*,int,int,cudaStream_t);
+@@ -36,7 +37,7 @@
+               const float*,float*,float*,const float*,float,void*,const uint8_t*,float*,cudaStream_t);
+ void fold_prep(float*,const float*,int,const float*,const float*,int,float*,float*,float*,const float*,const float*,cudaStream_t);
+ class Stripe {
+-    static constexpr int K=3072,N=18432,cap=4,rowbytes=K/128*132,qbytes=K/32*36;
++    static constexpr int K=3072,N=18432,cap=8,rowbytes=K/128*132,qbytes=K/32*36;
+     int primary=-1,helper=-1,take=0;
+     cudaStream_t edge=nullptr,compute=nullptr;
+     cudaEvent_t ready=nullptr,sent=nullptr,computed=nullptr,joined=nullptr;
+@@ -50,15 +51,28 @@
+     unsigned slot=0;
+     int back=0;
+     int early=0, part=0, limit=4;
++    int band=0;
++    float* reference=nullptr;
++    unsigned long long* totals=nullptr;
+     unsigned mask=0xfffff;
+     int trace=0, hint=0, route=0;
+     std::unordered_map<const void*,const uint8_t*> next;
+     void *x0=nullptr,*x1=nullptr,*y0=nullptr,*y1=nullptr;
+ public:
++    bool wide_enabled() const {return band!=0;}
++    bool audit_enabled() const {return totals!=nullptr;}
+     ~Stripe(){
+         if(primary<0)return;
+         core::OnDevice main(primary);
+         if(edge)cudaStreamSynchronize(edge);
++        if(totals){
++            unsigned long long a[7]={};
++            auto status=cudaMemcpy(a,totals,sizeof(a),cudaMemcpyDeviceToHost);
++            std::fprintf(stderr,"NS_BAND8 audit calls=%llu values=%llu wrong=%llu widths=%llu,%llu,%llu,%llu status=%d\n",
++                         a[0],a[1],a[2],a[3],a[4],a[5],a[6],(int)status);
++            cudaFree(totals);
++            cudaFree(reference);
++        }
+         if(ticks) {
+             std::vector<unsigned> h(1+8192*256);
+             if(cudaMemcpy(h.data(),ticks,h.size()*4,cudaMemcpyDeviceToHost)==cudaSuccess) {
+@@ -136,6 +150,17 @@
+         }
+         if(sources.empty())throw std::runtime_error("NS_ASYM empty layer plan");
+         core::OnDevice main(primary);
++        band=envint("NS_BAND8",0);
++        if(band<0 || band>2 || (band && (width_plan!=2 || fold!=1 || mode!=2 || envint("NS_VECTOR",0)!=2 ||
++            envint("NS_MIRROR_PACK",0)!=1 || envint("NS_GRID",0)!=2 || envint("NS_FOUR",0)!=1)))
++            throw std::runtime_error("NS_BAND8 incompatible plan");
++        if(band==2)limit=8;
++        if(envint("NS_BAND_CHECK",0)){
++            check(cudaMalloc(&reference,cap*N*sizeof(float)),"band audit values");
++            check(cudaMalloc(&totals,7*sizeof(unsigned long long)),"band audit counts");
++            check(cudaMemset(totals,0,7*sizeof(unsigned long long)),"band audit reset");
++        }
++        std::fprintf(stderr,"NS_BAND8 mode=%d check=%d\n",band,int(totals!=nullptr));
+         if(envint("NS_JOINT_PROBE",0)){
+             check(cudaMalloc(&ticks,(1+8192*256)*4),"timeline");
+             check(cudaMemset(ticks,0,(1+8192*256)*4),"reset timeline");
+@@ -267,7 +292,7 @@
+         std::fprintf(stderr,"NS_BRANCH mode=%d sets=%zu bytes=%d\n",branch,shards.size(),8*upbytes);
+     }
+     void* branch_target(const Mx8& u,int rows) {
+-        if(!branch || rows<1 || rows>cap || !shards.count(u.w))return nullptr;
++        if(!branch || rows<1 || rows>4 || !shards.count(u.w))return nullptr;
+         check_join();
+         return x0;
+     }
+@@ -291,11 +316,13 @@
+     }
+ 
+     int fold=0;
+-    unsigned folds[5]={};
++    unsigned folds[cap+1]={};
+     unsigned products=0,coefficients=0;
+-    int width_plan=0, launched_rows=0, width_seen[5]={};
++    int width_plan=0, launched_rows=0, width_seen[cap+1]={};
+     int helper_rows(const void* key, bool expert, int rows) const {
+         if(!expert)return take;
++        // The helper also services more routed experts as the window grows.
++        if(rows>4)return 2048;
+         if(!width_plan || rows<1 || rows>cap)return part;
+         // The helper already has a suffix of the weight matrix. Only its start address changes.
+         static constexpr int light[4]={3072,3072,2560,2048};
+@@ -303,7 +330,7 @@
+         return width_plan==1 ? light[rows-1] : cut[rows-1][routed.at(key)-1];
+     }
+     bool mapped(const Mx8& m,int rows) const {
+-        return route && far.count(m.w) && (rows<=limit || !routed.count(m.w));
++        return rows>=1 && rows<=(band?cap:4) && route && far.count(m.w) && (rows<=limit || !routed.count(m.w));
+     }
+     unsigned starts=0,mirrors=0;
+     bool trace_on() const { return ticks!=nullptr; }
+@@ -359,7 +386,7 @@
+     }
+     bool product(const Mx8& m,const void* q,float* y,int rows,cudaStream_t st,
+                  const float* xa=nullptr,const uint16_t* ab_w=nullptr,float* ab=nullptr, const float** mapped_out=nullptr,int* mapped_n=nullptr) {
+-        if(rows<1 || rows>cap || m.rows!=N || m.K!=K || m.paired)return false;
++        if(rows<1 || rows>(band?cap:4) || m.rows!=N || m.K!=K || m.paired)return false;
+         auto it=far.find(m.w);if(it==far.end())return false;
+         const bool expert=routed.count(m.w)!=0;
+         if(expert && rows>limit)return false;
+@@ -426,6 +453,12 @@
+                 check(cudaEventRecord(joined,edge),"join result");
+                 check(cudaStreamWaitEvent(st,joined),"wait coefficients and result");
+             }
++            if(totals && rows>4){
++                if(!mapped_out || !*mapped_out || !mapped_n || *mapped_n!=n)
++                    throw std::runtime_error("NS_BAND8 audit requires fold");
++                kernels::native_mxfp8_mmvq(m.w,q,reference,K,N,rows,st);
++                band_compare(reference,y,*mapped_out,n,rows,totals,st);
++            }
+             if(expert)mark(5,st);
+             return true;
+         }

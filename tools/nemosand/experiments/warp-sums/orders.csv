@@ -1,0 +1,29 @@
+round,variant,order,task,n,faster,throughput_change_pct
+75,wider split,r,sample-conv,1,1,0.182
+75,wider split,r,sample-prose,1,1,0.5871
+75,wider split,r,struct,1,1,0.0805
+75,wider split,r,conv+prose,2,2,0.3897
+75,wider split,t,sample-conv,1,0,-0.1352
+75,wider split,t,sample-prose,1,1,0.1369
+75,wider split,t,struct,1,0,-0.0207
+75,wider split,t,conv+prose,2,1,-0.0011
+76,side stream through 32,r,sample-conv,1,1,0.3035
+76,side stream through 32,r,sample-prose,1,0,-0.0522
+76,side stream through 32,r,struct,1,0,-0.1225
+76,side stream through 32,r,conv+prose,2,1,0.1207
+76,side stream through 32,t,sample-conv,1,0,-0.4314
+76,side stream through 32,t,sample-prose,1,0,-0.2703
+76,side stream through 32,t,struct,1,1,0.4425
+76,side stream through 32,t,conv+prose,2,0,-0.3519
+77,4 rows per warp,r,sample-conv,3,3,0.3468
+77,4 rows per warp,r,sample-prose,3,3,0.3743
+77,4 rows per warp,r,conv+prose,6,6,0.3605
+77,4 rows per warp,t,sample-conv,3,0,-0.53
+77,4 rows per warp,t,sample-prose,3,0,-0.3584
+77,4 rows per warp,t,conv+prose,6,0,-0.444
+77,8 rows per warp,r,sample-conv,3,3,0.258
+77,8 rows per warp,r,sample-prose,3,1,0.0015
+77,8 rows per warp,r,conv+prose,6,4,0.1296
+77,8 rows per warp,t,sample-conv,3,3,0.2329
+77,8 rows per warp,t,sample-prose,3,1,-0.0675
+77,8 rows per warp,t,conv+prose,6,4,0.0819

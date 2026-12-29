@@ -1,0 +1,18 @@
+round,change,task,n_per_arm,unit,baseline,candidate,throughput_change_pct
+75,wider split,sample-conv,2,decode tokens/s,271.09761,271.15274,0.0203
+75,wider split,sample-prose,2,decode tokens/s,267.2457,268.22535,0.3666
+75,wider split,struct,2,decode tokens/s,934.41224,934.70178,0.031
+75,wider split,conv+prose,4,decode tokens/s,269.15787,269.6811,0.1944
+75,wider split,5-8,16,supplied ms/pass,9.74146,9.76689,-0.2603
+76,side stream through 32,sample-conv,2,decode tokens/s,270.79784,270.60548,-0.071
+76,side stream through 32,sample-prose,2,decode tokens/s,267.12375,266.69926,-0.1589
+76,side stream through 32,struct,2,decode tokens/s,934.92052,936.35379,0.1533
+76,side stream through 32,conv+prose,4,decode tokens/s,268.94824,268.63817,-0.1153
+76,side stream through 32,5-8,16,supplied ms/pass,9.75141,9.67941,0.7438
+76,side stream through 32,16-32,12,supplied ms/pass,23.46283,23.32035,0.611
+77,4 rows per warp,sample-conv,6,decode tokens/s,272.0636,271.81094,-0.0929
+77,4 rows per warp,sample-prose,6,decode tokens/s,271.04556,271.06086,0.0056
+77,4 rows per warp,conv+prose,12,decode tokens/s,271.55363,271.43538,-0.0435
+77,8 rows per warp,sample-conv,6,decode tokens/s,272.0636,272.73141,0.2455
+77,8 rows per warp,sample-prose,6,decode tokens/s,271.04556,270.9558,-0.0331
+77,8 rows per warp,conv+prose,12,decode tokens/s,271.55363,271.8407,0.1057

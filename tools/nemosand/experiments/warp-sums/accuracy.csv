@@ -1,0 +1,5 @@
+round,variant,check,calls,projection_rows,fp32_values,unequal_bits
+75,wider split,projection,3776,23840,439418880,0
+76,side stream through 32,"M4 side projection, lower bound",192,1977,12146688,0
+77,4 rows per warp,projection,17568,36640,675348480,0
+77,8 rows per warp,projection,17568,36640,675348480,0
