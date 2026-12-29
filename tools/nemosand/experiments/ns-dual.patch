@@ -1,0 +1,125 @@
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -105,6 +105,8 @@
+     bool          w_kv_q8_0 = false;
+     ggml_context * ctx_w = nullptr;
+     ggml_backend_buffer_t buf_w = nullptr;
++    ggml_context * ctx_gate = nullptr;
++    ggml_backend_buffer_t buf_gate = nullptr;
+     ggml_tensor * w_kv[NC_ENG_N_SLOTS]   = { nullptr, nullptr };
+     ggml_tensor * w_gate[NC_ENG_N_SLOTS] = { nullptr, nullptr };
+ 
+@@ -175,6 +177,8 @@
+ }
+ 
+ static void nc_free_locked(nc_engram_state & st) {
++    if (st.buf_gate) { ggml_backend_buffer_free(st.buf_gate); st.buf_gate=nullptr; }
++    if (st.ctx_gate) { ggml_free(st.ctx_gate); st.ctx_gate=nullptr; }
+     if (st.buf_w) {
+         ggml_backend_buffer_free(st.buf_w);
+         st.buf_w = nullptr;
+@@ -1014,14 +1018,23 @@
+         /* .mem_buffer = */ nullptr,
+         /* .no_alloc   = */ true,
+     };
++    auto * proj_dev = std::getenv("NS_DUAL") ? ggml_backend_dev_by_name("CUDA1") : nullptr;
++    if (proj_dev && proj_dev != dev) st.ctx_gate=ggml_init(gip);
+     st.ctx_w = ggml_init(gip);
+     for (int e = 0; e < NC_ENG_N_SLOTS; ++e) {
+         st.w_kv[e]   = ggml_new_tensor_2d(st.ctx_w, kv_type,       NC_ENG_ROW_DIM, NC_ENG_KV_ROWS);
+-        st.w_gate[e] = ggml_new_tensor_2d(st.ctx_w, GGML_TYPE_F32, NC_ENG_N_EMBD,  NC_ENG_N_STREAM);
++        st.w_gate[e] = ggml_new_tensor_2d(st.ctx_gate ? st.ctx_gate : st.ctx_w, GGML_TYPE_F32, NC_ENG_N_EMBD,  NC_ENG_N_STREAM);
+         ggml_set_name(st.w_kv[e],   (e == 0) ? "nc_engram_kv-1"   : "nc_engram_kv-14");
+         ggml_set_name(st.w_gate[e], (e == 0) ? "nc_engram_gate-1" : "nc_engram_gate-14");
+     }
+-    st.buf_w = ggml_backend_alloc_ctx_tensors_from_buft(st.ctx_w, ggml_backend_dev_buffer_type(dev));
++    if (st.ctx_gate) {
++        st.buf_gate=ggml_backend_alloc_ctx_tensors_from_buft(st.ctx_gate, ggml_backend_dev_buffer_type(dev));
++        if (!st.buf_gate) { nc_free_locked(st); return -10; }
++        ggml_backend_buffer_set_usage(st.buf_gate, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        ggml_backend_buffer_clear(st.buf_gate,0);
++        std::fprintf(stderr, "ns parallel projection %s gate %s\n",ggml_backend_dev_name(proj_dev),ggml_backend_dev_name(dev));
++    }
++    st.buf_w = ggml_backend_alloc_ctx_tensors_from_buft(st.ctx_w, ggml_backend_dev_buffer_type(st.ctx_gate ? proj_dev : dev));
+     if (!st.buf_w) {
+         fprintf(stderr, "nemochonk_engram: failed to allocate GPU weight buffer\n");
+         nc_free_locked(st);
+@@ -1655,6 +1668,14 @@
+ 
+     }
+     res->add_input(std::move(einp));
++    // The projected rows are independent of trunk states. Queue the second
++    // device before layer zero. First cross-device consumer is at layer one.
++    ggml_tensor * projected = nullptr;
++    if (std::getenv("NS_DUAL") && inp_engram_rows[0] && snap_w_kv[0]) {
++        projected = ggml_mul_mat(ctx0, snap_w_kv[0], inp_engram_rows[0]);
++        cb(projected, "engram_kv", 1);
++        ggml_build_forward_expand(gf,projected);
++    }
+ 
+     for (int il = 0; il < n_layer; ++il) {
+         if (inp_engram_keep && (il == 1 || il == 14)) {
+@@ -1663,8 +1684,11 @@
+                 auto * s3    = ggml_reshape_3d(ctx0, streams, n_stream, n_embd, n_tokens);
+                 auto * x_eng = ggml_cont(ctx0, ggml_permute(ctx0, s3, 1, 0, 2, 3));
+ 
+-                ggml_tensor * kv = ggml_mul_mat(ctx0, snap_w_kv[e], inp_engram_rows[e]);
+-                cb(kv, "engram_kv", il);
++                ggml_tensor * kv = e==0 ? projected : nullptr;
++                if (!kv) {
++                    kv = ggml_mul_mat(ctx0, snap_w_kv[e], inp_engram_rows[e]);
++                    cb(kv, "engram_kv", il);
++                }
+ 
+                 ggml_tensor * key = ggml_cont(ctx0, ggml_view_3d(ctx0, kv, n_embd, n_stream, n_tokens,
+                         ggml_row_size(kv->type, n_embd), kv->nb[1], 0));
+@@ -1722,6 +1746,8 @@
+         auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
+         cb(cur, "attn_norm", il);
+         ggml_build_forward_expand(gf, cur);
++        // Preserve the full graph before this layer including all state writes.
++        const int boundary = ggml_graph_n_nodes(gf);
+         if (hparams.is_recr(il)) {
+             cur = build_gdp(inp->get_recr(), cur, il);
+         } else {
+@@ -1731,7 +1757,30 @@
+         if (l.ffn_norm) {
+             cur = read(l.hc_ffn_read, l.ffn_norm, il);
+             if (shortcut) {
++                const int route_begin = ggml_graph_n_nodes(gf);
+                 cur = build_moe(cur, shortcut, il);
++                // The exact router consumes the pre-attention shortcut. Bring its
++                // lookup and side-stream fills forward over independent attention.
++                // Keep all cache assignments in layer order, including bookkeeping.
++                if (n_tokens <= 8 && std::getenv("NS_EARLY_ROUTE")) {
++                    auto ** nodes = ggml_graph_nodes(gf);
++                    const int end = ggml_graph_n_nodes(gf);
++                    int after = route_begin;
++                    for (int j=route_begin; j<end; ++j) {
++                        if (std::strcmp(nodes[j]->name, "ns_cache_book")==0) { after=j+1; break; }
++                    }
++                    bool ok = after > route_begin && route_begin > boundary;
++                    for (int j=route_begin; ok && j<after; ++j) {
++                        for (auto * in : nodes[j]->src) {
++                            if (!in) continue;
++                            if (std::find(nodes+boundary,nodes+route_begin,in)!=nodes+route_begin) {ok=false; break;}
++                        }
++                    }
++                    if (ok) {
++                        std::rotate(nodes+boundary,nodes+route_begin,nodes+after);
++                        if (il == 12) std::fprintf(stderr,"ns early route il=%d nt=%lld advanced=%d over=%d\n",il,(long long)n_tokens,after-route_begin,route_begin-boundary);
++                    }
++                }
+             } else {
+                 cur = build_ffn(cur,
+                         l.ffn_up,   nullptr,
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -3026,6 +3026,7 @@
+ 
+         ggml_tensor * book = pimpl->build_book(ctx0, pimpl->groups[ig], key_il, assign);
+         ggml_backend_sched_set_tensor_backend(g.sched, book, pimpl->backend(il));
++        ggml_set_name(book, "ns_cache_book");
+         ggml_build_forward_expand(g.gf, book);
+ 
+         auto plane = [&](ggml_tensor * lookup, int k) {

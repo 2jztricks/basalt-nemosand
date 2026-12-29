@@ -1,0 +1,123 @@
+--- a/src/kernels/cuda/mx_screen.cu
++++ b/src/kernels/cuda/mx_screen.cu
+@@ -75,7 +75,7 @@
+     if (tid == 0) out->count = n;
+ }
+ 
+-template <bool MAPPED>
++template <bool MAPPED, bool RUNNER = false>
+ __global__ void __launch_bounds__(32) mx_screen_pick_kernel(int n_tiles, const float2* __restrict__ part,
+                                                             const int32_t* __restrict__ map, Picked* __restrict__ in,
+                                                             int32_t* __restrict__ out_id, float* __restrict__ out_prob,
+@@ -94,6 +94,31 @@
+     __syncwarp();
+     if (lane == 0 && out_prob) *out_prob = in->prob;
+     if (lane == 0 && out_logprob) *out_logprob = logf(in->prob);
++    if constexpr (RUNNER) {
++        // Preserve the original decision. Pick the best distinct rescored alternative, breaking ties by row.
++        const int chosen=__shfl_sync(0xffffffffu, lane==0 ? *out_id : -1, 0);
++        const float neg=__int_as_float(0xff800000);
++        float win=neg, second=neg;
++        int idx=0x7fffffff;
++        for(int i=lane;i<n;i+=32){
++            const int r=f.list[i],token=map[r];
++            if(token==chosen){ win=fmaxf(win,f.ex[i]); continue; }
++            if(token>=0 && (f.ex[i]>second || (f.ex[i]==second && r<idx))){second=f.ex[i];idx=r;}
++        }
++        #pragma unroll
++        for(int k=16;k;k>>=1){
++            float alt=__shfl_xor_sync(0xffffffffu,second,k);
++            int ri=__shfl_xor_sync(0xffffffffu,idx,k);
++            win=fmaxf(win,__shfl_xor_sync(0xffffffffu,win,k));
++            if(alt>second || (alt==second && ri<idx)){second=alt; idx=ri;}
++        }
++        if(lane==0){
++            const bool valid=idx!=0x7fffffff && isfinite(second) && isfinite(win);
++            out_prob[1]=valid ? (float)map[idx] : -1.f;
++            out_prob[2]=valid ? in->prob*__expf(second-win) : 0.f;
++            out_prob[3]=(float)n;
++        }
++    }
+ }
+ 
+ // mx_screen_pick_kernel for one shard of a vocab-sharded head: the shard's MxScreenPartial (pick_partial), or an empty
+@@ -171,7 +196,7 @@
+ }
+ 
+ namespace {
+-template <int N_IN, bool MAPPED>
++template <int N_IN, bool MAPPED, bool RUNNER=false>
+ void launch_top1(const uint4* wq, const uint32_t* sc, const void* head, const void* x_q8_1, int n_in, int64_t n_rows,
+                  const int32_t* map, float2* cand, float2* part, Picked* pk, int32_t* out_id, float* out_prob,
+                  float* out_logprob, cudaStream_t s) {
+@@ -180,7 +205,7 @@
+                (int) n_rows, map, cand, part);
+     launch_pdl(mx_screen_collect_kernel<MAPPED>, dim3(1), dim3(512), 0, s, tiles, (const float2*) cand, map, pk, out_id);
+     native_mxfp8_mmvq_rows(head, x_q8_1, n_in, pk->list, &pk->count, kCap, 1, pk->ex, s);
+-    launch_pdl(mx_screen_pick_kernel<MAPPED>, dim3(1), dim3(32), 0, s, tiles, (const float2*) part, map, pk, out_id, out_prob,
++    launch_pdl(mx_screen_pick_kernel<MAPPED,RUNNER>, dim3(1), dim3(32), 0, s, tiles, (const float2*) part, map, pk, out_id, out_prob,
+                out_logprob);
+ }
+ template <int N_IN, bool MAPPED>
+@@ -221,6 +246,19 @@
+     check("mx_screen_top1");
+ }
+ 
++void ns_runner(const void* screen, const void* head_mxfp8, const void* x_q8_1, int n_in, int64_t n_rows,
++                    const int32_t* map, void* scratch, int32_t* out_id, float* out_prob, float* out_logprob, void* stream) {
++    check_width(n_in, "mx_screen_top1");
++    const cudaStream_t s = (cudaStream_t) stream;
++    float2* cand = (float2*) scratch;
++    float2* part = cand + (size_t) px::tiles(n_rows) * px::kPer;
++    Picked* pk = (Picked*) ((char*) scratch + picked_at(n_rows));
++    const uint4* wq = (const uint4*) screen;
++    const uint32_t* sc = (const uint32_t*) px::scales(const_cast<void*>(screen), n_rows, n_in);
++    launch_top1<3072,true,true>(wq, sc, head_mxfp8, x_q8_1, n_in, n_rows, map, cand, part, pk, out_id, out_prob, out_logprob, s);
++    check("ns_runner");
++}
++
+ void mx_screen_top1_partial(const void* screen, const void* head_mxfp8, const void* x_q8_1, int n_in, int64_t n_rows,
+                             const int32_t* map, void* scratch, MxScreenPartial* out_partial, void* stream) {
+     check_width(n_in, "mx_screen_top1_partial");
+--- a/src/models/mistral5/session_mtp.cpp
++++ b/src/models/mistral5/session_mtp.cpp
+@@ -20,7 +20,17 @@
+ #include <utility>
+ #include <stdexcept>
+ 
++#include <cstdlib>
++#include <cstdio>
++namespace basalt::kernels {
++void ns_runner(const void*,const void*,const void*,int,int64_t,const int32_t*,void*,int32_t*,float*,float*,void*);
++}
+ namespace basalt::models::mistral5 {
++static_assert(basalt::kernels::kLogprobStride>=4);
++static bool with_runner(){
++    static const bool enabled=[](){const char* q=std::getenv("NS_RUNNER");return q && std::atoi(q)==1;}();
++    return enabled;
++}
+ namespace bk = basalt::kernels;
+ 
+ // The MTP caches of positions pos0 .. pos0 + rows: row i reads the embedding of next[i] and the final state h[i].
+@@ -296,6 +306,10 @@
+         const Mx8& head = m_.draft_head();
+         float* lp = ds_.lp + (size_t) j * bk::kLogprobStride;
+         bk::native_quantize_q8_1(w.hn, w.xq, E, 1, stream_);
++        if (E==3072 && m_.draft_map() && with_runner())
++            bk::ns_runner(m_.head_screen(), head.w, w.xq, E, head.rows, m_.draft_map(), ds_.screen,
++                          ds_.io + kMaxDrafts + 1 + j, lp, nullptr, stream_);
++        else
+         bk::mx_screen_top1(m_.head_screen(), head.w, w.xq, E, head.rows, m_.draft_map(), ds_.screen, ds_.io + kMaxDrafts + 1 + j,
+                            m_.draft_map() ? lp : nullptr, m_.draft_map() ? nullptr : lp, stream_);
+     }
+@@ -374,6 +388,10 @@
+     for (int i = 0; i < n; ++i) {
+         ids[i] = ds_.io_h[kMaxDrafts + 1 + i];
+         const float v = ds_.lp_h[(size_t) i * bk::kLogprobStride];
++        if (g_.n_embd==3072 && m_.draft_map() && with_runner()) {
++            const float* t=ds_.lp_h+(size_t)i*bk::kLogprobStride;
++            std::fprintf(stderr,"NS_SIB %d %d %d %d %d %.8g %.8g %d\n",ds_.io_h[0]+1,ds_.io_h[kMaxDrafts],i,ids[i],(int)t[1],v,t[2],(int)t[3]);
++        }
+         conf[i] = m_.draft_map() ? v : std::exp(v);   // a subset's probability, else a log probability
+     }
+     ds_.pending = 0;

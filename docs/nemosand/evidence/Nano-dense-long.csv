@@ -1,0 +1,3 @@
+Run,Tokens read,Seconds,Prefill t/s,Output tokens,Decode ms,Decode t/s,Codes found,Ordered,All generated IDs match first run
+b0-b,261888,28.063,9332.1,76,685.1,110.93,5,True,True
+b1-b,261888,28.064,9331.9,76,684.3,111.06,5,True,True

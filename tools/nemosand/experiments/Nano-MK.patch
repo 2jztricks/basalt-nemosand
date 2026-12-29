@@ -1,0 +1,182 @@
+--- a/src/models/mistral5/experts.hpp
++++ b/src/models/mistral5/experts.hpp
+@@ -76,7 +76,7 @@
+     /// After the card's own pairs: the host's rows of layer l into `out` (row r * k + slot); then the event if l ends a group. While
+     /// it waits on the host, `warm_bytes` at `warm` (the next weights the window reads) come into L2.
+     void merge(int l, int rows, float* out, cudaStream_t stream, const void* warm = nullptr,
+-               size_t warm_bytes = 0);
++               size_t warm_bytes = 0, const float* weights=nullptr, const float* norm=nullptr, float eps=0, float* dst=nullptr);
+     /// Once the window is launched: the window before's choices through the tier's lookups and promotions, then each
+     /// layer's queued copies go out behind its group's event.
+     void issue_copies();
+--- a/src/models/mistral5/experts.cpp
++++ b/src/models/mistral5/experts.cpp
+@@ -566,10 +566,15 @@
+     moe_merge(ids, rows, p.k, p.d_tab + p.tab_n() + (size_t) l * p.n_expert, p.out_dev, out, p.width, p.bell_dev, p.seq, stream);
+ }
+ 
++void moe_merge_rms(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* host_rows, float* out,
++               int width, MoeBell* bell, const uint32_t* seq, void* stream, const void* warm, size_t warm_bytes,
++               const PeerLink& link, const float* weights, const float* norm, float eps, float* dst);
+ void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const void* warm,
+-                        size_t warm_bytes) {
+-    Impl& p = *impl_;
+-    moe_merge(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
++                        size_t warm_bytes, const float* weights, const float* norm, float eps, float* dst) {
++    Impl& p = *impl_;
++    if (dst) moe_merge_rms(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
++              p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{}, weights,norm,eps,dst);
++    else moe_merge(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
+               p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{});
+     if (l >= p.learn_layers) return;   // draft experts do not participate in promotions
+     if ((l + 1) % p.layers_per_event && l + 1 < p.learn_layers) return;
+--- a/src/models/mistral5/kernels/moe_ring.cu
++++ b/src/models/mistral5/kernels/moe_ring.cu
+@@ -238,6 +238,88 @@
+     // release makes those stores visible to the host thread that acquires ring.
+     __syncthreads();
+     if (threadIdx.x == 0) bk::doorbell_store_release(&bell->ring, mode | (uint32_t) layer << 8 | (uint32_t) rows << 16);
++}
++
++__device__ __forceinline__ float warp_sum(float v) {
++#pragma unroll
++    for (int o = 16; o; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
++    return v;
++}
++
++// The block's sum of v (every thread gets it), in a fixed order.
++__device__ float block_sum(float v) {
++    __shared__ float part[kRingThreads / 32];
++    __shared__ float total;
++    v = warp_sum(v);
++    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = v;
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        float s = 0.f;
++        for (int i = 0; i < kRingThreads / 32; ++i) s += part[i];
++        total = s;
++    }
++    __syncthreads();
++    const float r = total;
++    __syncthreads();
++    return r;
++}
++
++__global__ void __launch_bounds__(256) merged_rms_kernel(const int32_t* ids, int rows, const unsigned long long* tab,
++       const float* host, const float* local, MoeBell* bell, const uint32_t* seq, const char* warm, size_t warm_bytes,
++       PeerLink link, const float* weight, const float* norm, float eps, float* dst) {
++    const int r=blockIdx.x, t=threadIdx.x;
++    if(r>=rows){
++        int off=0;
++        for(int i=t;i<rows*10;i+=256) off|=ids[i]>=0 && !tab[ids[i]] && !(link.has && link.has[ids[i]]);
++        if(!__syncthreads_or(off))return;
++        const size_t lines=warm_bytes/128,per=(lines+kWarmBlocks-1)/kWarmBlocks;
++        const size_t l0=(r-rows)*per;
++        for(size_t l=l0+t;l<lines && l<l0+per;l+=256)asm volatile("prefetch.global.L2 [%0];"::"l"(warm+l*128));
++        return;
++    }
++    __shared__ const float* ptr[10];
++    __shared__ int ram_ready;
++    int wait=0;
++    if(t<10){
++        const int e=ids[10*r+t];
++        const float* src=local;
++        if(e>=0 && !tab[e]){
++            const int peer=link.has ? link.has[e] : 0;
++            if(!peer) {wait=1;src=host;}
++            else if(load_flag(peer==2?link.second.done:link.done)>=load_flag(link.sent))
++                src=peer==2?link.second.rows:link.rows;
++        }
++        ptr[t]=src;
++    }
++    if(__syncthreads_or(wait)){
++        if(t==0)ram_ready=bk::doorbell_spin(&bell->done,*seq,&bell->abort,8);
++        __syncthreads();
++        if(t<10 && !ram_ready && ptr[t]==host)ptr[t]=local;
++        __syncthreads();
++    }
++    float ev[10][3], w[10];
++#pragma unroll
++    for(int j=0;j<10;j++){
++        const int p=r*10+j;
++        w[j]=weight[p];
++        const float* src=ptr[j];
++#pragma unroll
++        for(int c=0;c<3;c++){
++            const int i=p*768+t+c*256;
++            ev[j][c]=(src==local)?local[i]:__ldcv(src+i);
++        }
++    }
++    float ss=0.f,v[3];
++#pragma unroll
++    for(int c=0;c<3;c++){
++        v[c]=0.f;
++#pragma unroll
++        for(int j=0;j<10;j++)v[c]+=w[j]*ev[j][c];
++        ss+=v[c]*v[c];
++    }
++    const float inv=1.f/sqrtf(block_sum(ss)/768.f+eps);
++#pragma unroll
++    for(int c=0;c<3;c++)dst[r*768+t+c*256]=v[c]*inv*norm[t+c*256];
+ }
+ 
+ // Block p: a pair off the card takes row p of the host's rows once its ticket is done; the card's pairs stay.
+@@ -320,4 +402,14 @@
+     check("moe_merge");
+ }
+ 
++void moe_merge_rms(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* host_rows, float* out,
++               int width, MoeBell* bell, const uint32_t* seq, void* stream, const void* warm, size_t warm_bytes,
++               const PeerLink& link, const float* weights, const float* norm, float eps, float* dst) {
++    if(k!=10 || width!=768 || rows<=0)throw std::runtime_error("merged RMS shape");
++    if(link.has)peer_wait(link,stream,warm,warm_bytes);
++    const int warmers=warm && warm_bytes ? kWarmBlocks:0;
++    merged_rms_kernel<<<rows+warmers,256,0,(cudaStream_t)stream>>>(ids,rows,tab,host_rows,out,bell,seq,
++        static_cast<const char*>(warm),warm_bytes,link,weights,norm,eps,dst);
++    check("merged_rms");
++}
+ }  // namespace basalt::models::mistral5
+--- a/src/models/mistral5/session_forward.cpp
++++ b/src/models/mistral5/session_forward.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ // src/models/mistral5/session_forward.cpp - a Mistral 5 session's forward: a call's staging, the window's graph, the
+ // blocks' launches and the draw.
+ #include "models/mistral5/session_internal.hpp"
+@@ -21,6 +22,10 @@
+ #include <utility>
+ 
+ namespace basalt::models::mistral5 {
++static int mk_mode() {
++    static const int mode=[](){const char* v=std::getenv("NS_MK_MASK");return v?std::atoi(v):0;}();
++    return mode;
++}
+ void ns_stage(const std::vector<int32_t>&,const int32_t*,int64_t,int,int,cudaStream_t);
+ void ns_apply(float*,int,int,float,cudaStream_t);
+ 
+@@ -497,12 +502,13 @@
+ // `warm`: the next block's first matrix, pulled into L2 while the merge waits on the host.
+ void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, float* out, const Mx8* warm) {
+     const int E = g_.n_embd, LT = g_.n_latent, k = g_.n_used;
++    const bool fused = (mk_mode()&2) && !w.prompt_rows(rows) && rows<=4 && ring && k==10 && LT==768 && m_.experts()->off_card();
+     if (!w.prompt_rows(rows) && ring && m_.experts()->off_card())
+         m_.experts()->merge(mw.layer, rows, w.ex_rows, stream_, warm ? warm->w : nullptr,
+-                            warm ? (size_t) warm->rows * (size_t) (warm->K / 128) * 132 : 0);
++                            warm ? (size_t) warm->rows * (size_t) (warm->K / 128) * 132 : 0, w.rw, mw.lat_norm, g_.rms_eps, fused?w.latn:nullptr);
+     else if (!w.prompt_rows(rows) && m_.experts()->off_card() && m_.experts()->peer())
+         m_.experts()->merge_peer(mw.layer, rows, w.ids, w.ex_rows, stream_);
+-    latent_combine(w.ex_rows, w.rw, rows, k, LT, mw.lat_norm, g_.rms_eps, w.latn, stream_);
++    if (!fused) latent_combine(w.ex_rows, w.rw, rows, k, LT, mw.lat_norm, g_.rms_eps, w.latn, stream_);
+     bf16(w, mw.lat_up.w, E, LT, w.latn, rows, out, E);
+     adapt(w, {{At::LatUp, out}}, E, w.latn, rows, w.ad_zr);
+     adapt(w, {{At::LatUpAfter, out}}, E, out, rows, w.ad_zr);
+@@ -661,7 +667,8 @@
+         }
+         // After sparse attention the card's experts can finish before the shared MLP. Collect
+         // and project the routed rows on their own stream while the mixer writes its update.
+-        const bool overlap = fork && b.moe.layer >= 0 && b.b.kind == Kind::Sdsa;
++        const bool overlap = fork && b.moe.layer >= 0 && (b.b.kind == Kind::Sdsa ||
++            (b.b.kind==Kind::Gdp && rows<=4 && (mk_mode()&1) && !m_.adapters() && w.latn!=w.xf));
+         const auto finish = [&] {
+             Mx8 warm;
+             if (bi + 1 < blocks.size()) {

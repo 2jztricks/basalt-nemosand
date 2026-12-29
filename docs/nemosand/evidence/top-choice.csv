@@ -1,0 +1,7 @@
+First,Second,N,Same top one,Identical records,Mean absolute difference in top probability (pp)
+4-on-big-a,4-off-big-b,32,32,0,0.64528
+4-on-big-a,4-plain-c,32,32,0,0.74201
+4-on-big-a,000102-ns-ub-ahead,32,30,0,2.11985
+4-off-big-b,4-plain-c,32,32,0,0.67678
+4-off-big-b,000102-ns-ub-ahead,32,30,0,2.13688
+4-plain-c,000102-ns-ub-ahead,32,30,0,2.03459

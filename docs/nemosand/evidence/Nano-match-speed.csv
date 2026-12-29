@@ -1,0 +1,7 @@
+Build,Seed,Tokens,Decode ms,t/s,End,Thinking incl markers,Visible excl EOS,Passes,Accepted,Proposed
+Earlier trace,9125,5379,21477.8,250.44,stop,4663,715,2306,3074,5449
+Earlier trace,9126,3137,14267.4,219.87,stop,2387,749,1595,1543,3054
+Earlier trace,9127,1908,8481.4,224.96,stop,1116,791,965,944,1803
+Shared input and activation,9125,3085,12364.5,249.5,stop,2395,689,1302,1784,3049
+Shared input and activation,9126,5933,22961.1,258.39,stop,5003,929,2435,3499,5666
+Shared input and activation,9127,2034,8886.5,228.89,stop,1357,676,970,1065,2042

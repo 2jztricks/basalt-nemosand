@@ -1,0 +1,4 @@
+Mode,Case,Tokens,Decode ms,Generated t/s,Windows,Matched single-row choices,Differing,First different index,Thinking tokens incl markers,Thinking differences,Visible differences incl EOS,Correct objects
+freeze-learned-b,conv,1200,6520.2,184.04,625,1200,0,,1200,0,0,
+freeze-learned-b,prose,1063,5802.5,183.2,640,1063,0,,202,0,0,
+freeze-learned-b,struct,6627,9871.2,671.35,545,6627,0,,167,0,0,200

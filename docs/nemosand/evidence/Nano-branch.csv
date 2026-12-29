@@ -1,0 +1,13 @@
+Sample,Method,Rows,Mean emissions averaged over roots,Mean emissions replay,Modelled t/s replay free drafting,Modelled t/s replay 0.8 ms draft
+conv,chain,4,1.999,1.8718,218.62,199.94
+conv,branch,4,2.0499,1.9283,225.22,205.97
+conv,branch,8,2.3268,2.2711,176.15,165.86
+conv,branch,12,2.4207,2.3712,140.23,133.9
+conv,branch,16,2.4853,2.4567,116.39,112.14
+conv,branch,32,2.6135,2.5678,70.57,69.05
+prose,chain,4,1.7652,1.7351,221.97,201.36
+prose,branch,4,1.8102,1.7805,227.77,206.63
+prose,branch,8,2.0137,2.0039,173.67,162.41
+prose,branch,12,2.1018,2.1029,139.46,132.43
+prose,branch,16,2.1703,2.2026,120.85,115.77
+prose,branch,32,2.2847,2.2812,74.13,72.25

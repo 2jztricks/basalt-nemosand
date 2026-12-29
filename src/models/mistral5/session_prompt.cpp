@@ -16,6 +16,11 @@
 #include <stdexcept>
 
 namespace basalt::models::mistral5 {
+#ifdef BASALT_NEMOSAND_M4
+void ns_stage(const std::vector<int32_t>&,const int32_t*,int64_t,int,int,cudaStream_t);
+void ns_apply(float*,int,int,float,cudaStream_t);
+
+#endif  // BASALT_NEMOSAND_M4
 
 namespace {
 constexpr int kStopEvery = 4;   // blocks between looks for a stop inside a pass
@@ -89,6 +94,9 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
         prompt_->set_kv_pass(pos0 + rows);
         if (S == 1) {
             prompt_->set_kv_chunk(pos0 + rows);
+#ifdef BASALT_NEMOSAND_M4
+            ns_stage(hist_,tokens,pos0,0,rows,stream_);
+#endif  // BASALT_NEMOSAND_M4
             body(w, rows, 0, keys_of(pos0 + rows - 1), false, -1, 0, pos0 + rows, progress);
         }
         bool stopped = false;
@@ -108,6 +116,10 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
                 prompt_->use(s);
                 prompt_->hold(s + 1 < S);
                 prompt_->set_kv_chunk(at(s) + n_of(s));
+#ifdef BASALT_NEMOSAND_M4
+                const auto& blk=m_.blocks()[bi].b;
+                if(blk.mixer==1 && blk.kind!=Kind::Mlp) ns_stage(hist_,tokens,pos0,s*R,n_of(s),stream_);
+#endif  // BASALT_NEMOSAND_M4
                 body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi, 0, at(s) + n_of(s));
             }
         }

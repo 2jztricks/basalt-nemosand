@@ -1,0 +1,4 @@
+Mode,Case,Tokens,Decode ms,Generated t/s,Windows,Matched single-row choices,Differing,First different index,Thinking tokens incl markers,Thinking differences,Visible differences incl EOS,Correct objects
+freeze-learned-overlap,conv,1200,6259.2,191.72,654,1200,0,,747,0,0,
+freeze-learned-overlap,prose,1042,5155.7,202.11,609,1042,0,,261,0,0,
+freeze-learned-overlap,struct,6627,9927.0,667.57,466,6627,0,,167,0,0,200

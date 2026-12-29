@@ -1,0 +1,20 @@
+Mode,Case,Region,Steps,Emitted,Agreed,Mismatched,ms in windows,Window t/s,Lookup path emissions,Drafts accepted
+freeze-learned-b,conv,all,625,1200,1200,0,6515.058,184.2,15,575
+freeze-learned-b,conv,neural,616,1185,1185,0,6360.165,186.3,0,569
+freeze-learned-b,conv,other,625,1200,1200,0,6515.058,184.2,15,575
+freeze-learned-b,conv,reasoning,625,1200,1200,0,6515.058,184.2,15,575
+freeze-learned-b,conv,lookup,9,15,15,0,154.893,96.8,15,6
+freeze-learned-b,prose,all,640,1063,1063,0,5798.52,183.3,2,423
+freeze-learned-b,prose,neural,639,1061,1061,0,5783.682,183.4,0,422
+freeze-learned-b,prose,other,640,1063,1063,0,5798.52,183.3,2,423
+freeze-learned-b,prose,reasoning,121,201,201,0,1135.028,177.1,0,80
+freeze-learned-b,prose,boundary,1,2,2,0,9.099,219.8,0,1
+freeze-learned-b,prose,answer,518,860,860,0,4654.393,184.8,2,342
+freeze-learned-b,prose,lookup,1,2,2,0,14.838,134.8,2,1
+freeze-learned-b,struct,all,545,6627,6627,0,9867.365,671.6,6339,6082
+freeze-learned-b,struct,neural,245,288,288,0,1938.85,148.5,0,43
+freeze-learned-b,struct,other,362,1027,1027,0,3735.152,275.0,739,665
+freeze-learned-b,struct,reasoning,139,167,167,0,1205.415,138.5,5,28
+freeze-learned-b,struct,lookup,300,6339,6339,0,7928.515,799.5,6339,6039
+freeze-learned-b,struct,answer,406,6460,6460,0,8661.95,745.8,6334,6054
+freeze-learned-b,struct,fast,183,5600,5600,0,6132.213,913.2,5600,5417

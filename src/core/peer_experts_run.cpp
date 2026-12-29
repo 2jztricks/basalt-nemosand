@@ -1,3 +1,7 @@
+#ifdef BASALT_NEMOSAND_M4
+#include <cstdio>
+extern thread_local int ns_peer_mask;
+#endif  // BASALT_NEMOSAND_M4
 // src/core/peer_experts_run.cpp - peer experts: planning, launching and the fetched-expert path.
 #include "peer_experts_internal.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -677,6 +681,25 @@ bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout
                   "results", err);
     }
     const Meta dm(d_meta_, n_tok * k);
+#ifdef BASALT_NEMOSAND_M4
+    const bool pipe=ns_peer_mask && direct && !adapters_.tokens && L.gu_type==39 && L.d_type==39 && L.down_sectors && n_embd_==768 && n_ff_==4096;
+    if (ns_peer_mask && !pipe) {err="unsupported peer pipe";return false;}
+    const bool packed=pipe&&(ns_peer_mask&1);
+    const bool compact=pipe&&(ns_peer_mask&2);
+    const size_t offset=(dm.base_words*sizeof(uint32_t)+127)&~size_t(127);
+    const size_t size=offset+n_tok*864;
+    if(pipe){
+        static thread_local bool seen=false;
+        if(!seen) {std::fprintf(stderr,"NS peer shared=%d coalesced=%d\n",int(packed),int(compact));seen=true;}
+    }
+    if(packed) {
+        if(size>kMetaBytes) {err="peer plan capacity";return false;}
+        // x and its Q8 copy are published by the 5080 before the release signal.
+        auto* raw=reinterpret_cast<unsigned char*>(h_meta_)+offset;
+        std::memcpy(raw,x+n_tok*n_embd_,n_tok*864);
+        if(!ck(cudaMemcpyAsync(d_meta_,h_meta_,size,cudaMemcpyHostToDevice,s),"plan + q8",err))return false;
+    } else
+#endif  // BASALT_NEMOSAND_M4
     if (!ck(cudaMemcpyAsync(d_x_, direct ? x : h_x_, (size_t) (n_tok * n_embd_) * sizeof(float), cudaMemcpyHostToDevice, s), "input", err) ||
         !ck(cudaMemcpyAsync(d_meta_, h_meta_, dm.base_words * sizeof(uint32_t), cudaMemcpyHostToDevice, s), "plan", err))
         return false;
@@ -686,15 +709,27 @@ bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout
         tile_experts(L, (int) n_expert_, dm, rows, d_q8_, d_scratch_, d_out_, s);
         if (!add_adapters(L, true, d_meta_, n_tok * k, ids, k, rows, err)) return false;
     } else {
+#ifdef BASALT_NEMOSAND_M4
+        if (!packed) basalt::kernels::quantize_q8_1_rows(d_x_, n_tok, n_embd_, d_q8_, s, lead_fm_);
+        basalt::kernels::native_grouped_set_mma_hint(rows >= 2 * groups);   // several entries per expert
+        const bool dep_prev = basalt::kernels::native_grouped_set_dependents(false);
+        basalt::kernels::native_expert_grouped(L, dm.ptr, dm.start, dm.count, compact?dm.out_row:dm.dst, dm.tok, groups, rows,
+                                               packed?static_cast<void*>(static_cast<unsigned char*>(d_meta_)+offset):d_q8_,
+                                               d_scratch_, compact?out:d_out_, s);
+#else
         basalt::kernels::quantize_q8_1_rows(d_x_, n_tok, n_embd_, d_q8_, s, lead_fm_);
         basalt::kernels::native_grouped_set_mma_hint(rows >= 2 * groups);   // several entries per expert
         const bool dep_prev = basalt::kernels::native_grouped_set_dependents(false);
         basalt::kernels::native_expert_grouped(L, dm.ptr, dm.start, dm.count, dm.dst, dm.tok, groups, rows, d_q8_,
                                                d_scratch_, d_out_, s);
+#endif  // BASALT_NEMOSAND_M4
         basalt::kernels::native_grouped_set_dependents(dep_prev);
         basalt::kernels::native_grouped_set_mma_hint(false);
         if (!add_adapters(L, false, d_meta_, n_tok * k, ids, k, rows, err)) return false;
     }
+#ifdef BASALT_NEMOSAND_M4
+    if(compact){launched_direct_=true;return true;}
+#endif  // BASALT_NEMOSAND_M4
     if (direct) {   // the rows straight into the host `out` (zero-copy, coalesced float4 writes)
         try {
             basalt::kernels::scatter_rows_f32(d_out_, out, dm.out_row, rows, n_embd_, s);

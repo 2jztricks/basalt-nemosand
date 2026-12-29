@@ -1,0 +1,17 @@
+Placement,Sample,Seed,Generated tokens,Decode ms,Decode tokens/s,Finish,Draft tokens accepted,Draft tokens offered,Windows,CPU experts %,Average outputs per verification,Mean ms/window
+control,conv,9125,1200,5588.2,214.74,length,584,1182,616,6.4,1.948,9.072
+control,conv,9126,1200,5832.0,205.76,length,527,1037,673,7.08,1.783,8.666
+control,prose,9125,1200,5911.2,203.0,length,487,1147,714,4.44,1.681,8.279
+control,prose,9126,1200,5830.0,205.83,length,499,1097,701,4.97,1.712,8.317
+learned-auto,conv,9125,1200,5478.0,219.06,length,597,1246,603,5.89,1.99,9.085
+learned-auto,conv,9126,1200,5607.1,214.01,length,584,1210,616,7.3,1.948,9.102
+learned-auto,prose,9125,1200,5948.4,201.73,length,487,1088,714,5.29,1.681,8.331
+learned-auto,prose,9126,1200,5647.5,212.48,length,523,1088,679,4.43,1.767,8.317
+learned-fixed,conv,9125,1200,7908.5,151.74,length,608,1192,592,29.84,2.027,13.359
+learned-fixed,conv,9126,1200,7533.6,159.29,length,553,1074,649,27.0,1.849,11.608
+learned-fixed,prose,9125,1177,5765.2,204.16,stop,485,960,693,10.92,1.698,8.319
+learned-fixed,prose,9126,1164,5582.4,208.51,stop,487,940,678,10.54,1.717,8.234
+fixed,conv,9125,1200,8289.9,144.75,length,545,1157,656,29.91,1.829,12.637
+fixed,conv,9126,1200,7862.8,152.62,length,533,1016,669,29.13,1.794,11.753
+fixed,prose,9125,1200,6537.7,183.55,length,465,936,735,19.25,1.633,8.895
+fixed,prose,9126,1200,6283.3,190.98,length,497,922,703,19.41,1.707,8.938

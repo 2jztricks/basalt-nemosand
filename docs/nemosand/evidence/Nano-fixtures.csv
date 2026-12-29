@@ -1,0 +1,9 @@
+Seed,Label,Path,Input tokens,Outputs,Finish,Decode ms,Tokens per second,Passes,Draft acceptance %,Distinct output IDs,Repeated 4-grams %,Repeated 16-grams %,Most frequent token %,Lookup windows
+1,conv,root,38,1200,length,909.5,1319.41,60,99.563,2,99.833,99.831,50.0,54
+1,conv,nano,39,1200,length,4870.6,246.38,595,49.591,368,10.86,0.0,8.92,13
+1,prose,root,19,1200,length,1265.1,948.54,115,96.875,3,99.749,99.747,50.0,94
+1,prose,nano,22,1200,length,5214.2,230.14,709,45.295,553,2.506,0.0,6.83,6
+2,conv,nano,39,1200,length,5006.8,239.67,634,50.761,373,8.438,0.506,8.67,7
+2,conv,root,38,1200,length,1073.2,1118.15,79,98.767,7,99.415,99.409,99.5,70
+2,prose,nano,22,1200,length,4923.6,243.72,666,46.28,532,3.843,0.0,6.33,6
+2,prose,root,19,1200,length,980.3,1224.12,68,99.211,5,99.582,99.578,25.0,59

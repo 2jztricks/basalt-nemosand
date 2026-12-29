@@ -1,0 +1,5 @@
+Task,Generated tokens,Reasoning tokens,Answer tokens estimate,Engine t/s,Wall s,Time to visible text s,First visible to done s,Visible t/s estimate,Characters first event,Visible chunks,Repeated 48-char fraction,Finish
+synthetic-1,1752,1445,307,243.5,7.92,7.47,0.451,680.9,1,19,0.953,stop
+synthetic-2,953,526,427,201.4,5.005,3.22,1.785,239.3,3,194,0.0,stop
+synthetic-3,2201,1754,447,227.5,10.005,9.292,0.713,627.3,2,40,0.867,stop
+synthetic-4,444,250,194,247.7,2.121,1.415,0.706,274.8,2,69,0.0,stop

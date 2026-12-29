@@ -1,0 +1,4 @@
+Prompt,Reference,Tokens,First change from blended fixed,First change from original frozen,ms for reset,ms for transfers during decode,No-copy projection t/s,ms/window including copy,ms/window excluding copy,Emitted per step,Needed ms/step to reach 800
+conv,freeze-learned-b,1200,55,53,0.042,636.114,203.9,10.432,9.415,1.92,2.4
+prose,freeze-learned-b,1063,117,49,195.53,498.128,200.4,9.066,8.288,1.661,2.076
+struct,freeze-learned-b,6627,43,43,192.696,1715.729,812.6,18.112,14.964,12.16,15.2

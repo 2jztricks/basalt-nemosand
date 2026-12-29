@@ -1,3 +1,7 @@
+#ifdef BASALT_NEMOSAND_M4
+#include <cstdio>
+#include <cstdlib>
+#endif  // BASALT_NEMOSAND_M4
 // src/kernels/cpu/pool.cpp - the CPU expert pool.  Read pool.hpp first; it explains the protocol.
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/ggml/ggml.h"
@@ -509,7 +513,18 @@ int ExpertPool::part_row(int part, int parts, int rows) const {
     return (int) ((int64_t) rows * units / (4 * (int64_t) big + small));
 }
 
+#ifdef BASALT_NEMOSAND_M4
+static int ns_grain() {
+    static const int mode=[](){const char* mask=std::getenv("NS_GRAIN");return mask?std::atoi(mask):0;}();
+    return mode;
+}
 int ExpertPool::part_row_gran(int part, int parts, int rows, int gran) const {
+    if (rows==768 && gran==32 && ns_grain()==1 && nfmt_ && nfmt_->down_sectors &&
+        n_groups_==0 && fused_tail_==12)
+        return ((24*part)/parts)*32;
+#else
+int ExpertPool::part_row_gran(int part, int parts, int rows, int gran) const {
+#endif  // BASALT_NEMOSAND_M4
     if (gran <= 1 || rows % gran != 0) return part_row(part, parts, rows);
     const int nblk = rows / gran;
     if (parts >= nblk) return (std::min)(part, nblk) * gran;
@@ -660,6 +675,15 @@ int ExpertPool::split_multi_batch(const NativeFmt& f, ExpertJobMulti* jobs, int 
         // Each dot product writes one 32-row tile. Share whole tiles between workers.
         fused_d_gran_ = 32;
         fused_d_parts_ = (std::min)(fused_d_parts_, (int) f.n_embd / fused_d_gran_);
+#ifdef BASALT_NEMOSAND_M4
+        if(threads==12 && n_groups_==0 && f.n_embd==768 && f.n_ff==4096){
+            const int schedule=ns_grain();
+            if(schedule==2){fused_d_gran_=32;fused_d_parts_=24;}
+            if(schedule==3){fused_d_gran_=64;fused_d_parts_=12;}
+            static thread_local bool seen=false;
+            if(!seen){std::fprintf(stderr,"NS_GRAIN %d parts=%d rows=%d threads=%d\n",schedule,fused_d_parts_,fused_d_gran_,threads);seen=true;}
+        }
+#endif  // BASALT_NEMOSAND_M4
     } else if (f.sparse_down) {   // column-major sparse down runs in 64- or 128-row blocks
         gu_share = 0.78;
         fused_gu_parts_ = (std::min)((int) f.n_ff, (std::max)(1, (int) std::lround(tpt * threads * gu_share / nb)));

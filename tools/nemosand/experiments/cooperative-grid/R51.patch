@@ -1,0 +1,321 @@
+--- a/session.cpp
++++ b/session.cpp
+@@ -549,7 +549,10 @@
+     const GdpShape& gs = g_.gdp;
+     const int64_t cc = gs.conv_cols();
+     const int stride = win_rows_ > kRows ? kSoloRows : kRows;
+-    if (n < win_rows_ && stride > kRows) {
++    bool replay=asym::grid_mode() && n<win_rows_ && win_rows_<=4 && stride==kRows &&
++          gs.heads==24 && gs.n==3 && gs.conv==4 && cc==16896 && g_.gdp_layers()==32 && m_.slots()==1 && !m_.tp2();
++    if(replay)asym::replay_grid(rec_in_,rec_conv_,rec_ab_,gs_,gconv_,32,n,stream_);
++    else if (n < win_rows_ && stride > kRows) {
+         // The multi-layer replay uses the batch stride. Replay a wider partial record one layer at a time.
+         const size_t sf = (size_t) gs.heads * kGdpV * kGdpK;
+         for (int l = 0; l < g_.gdp_layers(); ++l) {
+@@ -567,7 +570,7 @@
+     } else {
+         cudaMemcpyAsync(gs_, gs_win_, gs_floats_ * 4, cudaMemcpyDeviceToDevice, stream_);
+     }
+-    gdp_conv_commit(rec_in_, cc, (int64_t) stride * cc, gconv_, g_.gdp_layers(), n, gs, stream_);
++    if(!replay)gdp_conv_commit(rec_in_, cc, (int64_t) stride * cc, gconv_, g_.gdp_layers(), n, gs, stream_);
+     if (m_.mtp()) {
+         // the rows whose next token is known: the row before the window (h_last_) and the kept rows but the last
+         const int64_t from = std::max(mtp_next_, win_pos_ - 1), to = win_pos_ + n - 1;   // [from, to)
+--- a/session_forward.cpp
++++ b/session_forward.cpp
+@@ -359,6 +359,15 @@
+         } else {
+             float* in = rec_in_ + (size_t) b.state * stride * cc;
+             float* conv = rec_conv_ + (size_t) b.state * stride * cc;
++            static const int grid=[](){auto p=std::getenv("NS_GRID");return p?std::atoi(p):0;}();
++            if(grid==1 && remote && fold_ok && !use_prep && rows>=1 && rows<=4 && !join_pending_ && !w.prompt_rows(rows) &&
++               E==3072 && abw==96 && !b.gdp.out.paired && b.gdp.out.K==1536 && b.gdp.out.rows==3072 &&
++               !touched(w,At::Out) && !touched(w,At::OutAfter) && w.xq){
++                asym::grid_run(w.proj,remote,remote_n,b.gdp.conv,cst,rows,conv,in,ab,b.gdp.a_log,b.gdp.dt_bias,
++                    st,rows==1?st:gs_win_+(size_t)b.state*sf,w.go,b.gdp.norm,g_.rms_eps,w.xq,b.gdp.out.w,w.upd,stream_);
++                bk::pdl_state().plain=1;
++                return;
++            }
+             // the records keep the inputs and the prepared rows
+             if(remote)
+                 asym::fold_prep(w.proj,remote,remote_n,b.gdp.conv,cst,rows,conv,in,ab,b.gdp.a_log,b.gdp.dt_bias,stream_);
+--- a/rows.cu
++++ b/rows.cu
+@@ -811,3 +811,237 @@
+     if(cudaPeekAtLastError()!=cudaSuccess)throw std::runtime_error("NS_FOLD_BACK kernel");
+ }
+ }
++
++namespace basalt::models::mistral5::asym { namespace fold {
++// The inputs of one row for one (head, value row) warp, in registers.
++template <int N>
++struct ScanRow {
++    float k[N][4], q[4], v[N], beta[N], decay;
++};
++
++template <int N>
++__device__ __forceinline__ void scan_load(ScanRow<N>& x, const float* __restrict__ cr, const float* __restrict__ abr, int heads,
++                                          int h, int v, int lane) {
++    const int qc = heads * kGdpK, kc = heads * N * kGdpK;
++#pragma unroll
++    for (int i = 0; i < 4; ++i) x.q[i] = cr[(size_t) h * kGdpK + lane + 32 * i];
++#pragma unroll
++    for (int j = 0; j < N; ++j) {
++#pragma unroll
++        for (int i = 0; i < 4; ++i) x.k[j][i] = cr[qc + ((size_t) h * N + j) * kGdpK + lane + 32 * i];
++        x.v[j] = cr[qc + kc + ((size_t) h * N + j) * kGdpV + v];
++        x.beta[j] = abr[heads + h * N + j];
++    }
++    x.decay = abr[h];
++}
++
++template <int N, int Warps>
++__device__ __forceinline__ void scan_rows(int tile, const float* __restrict__ conv, const float* __restrict__ ab, int64_t ld_ab,
++                                          const float* state, float* state_out, int rows, int heads,
++                                          float* __restrict__ out) {
++    const int lane = threadIdx.x & 31;
++    const int gw = tile * Warps + (threadIdx.x >> 5);   // head * kGdpV + v
++    if (gw >= heads * kGdpV) return;
++    const int h = gw / kGdpV, v = gw % kGdpV;
++    const int cols = heads * kGdpK + heads * N * kGdpK + heads * N * kGdpV;
++    const float* srow = state + ((size_t) h * kGdpV + v) * kGdpK;
++    float* orow = state_out + ((size_t) h * kGdpV + v) * kGdpK;
++    float s[4];
++#pragma unroll
++    for (int i = 0; i < 4; ++i) s[i] = srow[lane + 32 * i];
++    const float qscale = 1.0f / sqrtf((float) kGdpK);
++    ScanRow<N> cur, nxt;
++    scan_load<N>(cur, conv, ab, heads, h, v, lane);
++    for (int r = 0; r < rows; ++r) {
++        if (r + 1 < rows) scan_load<N>(nxt, conv + (size_t) (r + 1) * cols, ab + (size_t) (r + 1) * ld_ab, heads, h, v, lane);
++#pragma unroll
++        for (int i = 0; i < 4; ++i) s[i] *= cur.decay;
++#pragma unroll
++        for (int j = 0; j < N; ++j) {
++            float sk = 0.f;
++#pragma unroll
++            for (int i = 0; i < 4; ++i) sk += s[i] * cur.k[j][i];
++            sk = warp_sum(sk);
++            const float d = cur.beta[j] * (cur.v[j] - sk);
++#pragma unroll
++            for (int i = 0; i < 4; ++i) s[i] += d * cur.k[j][i];
++        }
++        float o = 0.f;
++#pragma unroll
++        for (int i = 0; i < 4; ++i) o += s[i] * cur.q[i];
++        o = warp_sum(o);
++        if (lane == 0 && out) out[((size_t) r * heads + h) * kGdpV + v] = o * qscale;
++        cur = nxt;
++    }
++#pragma unroll
++    for (int i = 0; i < 4; ++i) orow[lane + 32 * i] = s[i];
++}
++
++// Four warps own a 128-channel vector. All 16 warps participate in both block barriers.
++struct GridArgs {
++    float *proj;
++    const float *remote;
++    int n;
++    const float *w,*history;
++    int rows;
++    float *conv,*in,*ab;
++    const float *alog,*bias,*state;
++    float *next,*go;
++    const float *norm;
++    float eps;
++    void *codes;
++    const uint8_t *output;
++    float *upd;
++};
++__global__ void __launch_bounds__(512) recurrent(GridArgs a){
++    auto grid=cooperative_groups::this_grid();
++    __shared__ float buf[8*16*17];
++    constexpr int ld=18432,C=16896;
++    const int tid=threadIdx.x, t=tid%128, lane=t%32;
++    const int cut=ld-a.n;
++    for(int q=blockIdx.x*4;q<145*a.rows;q+=gridDim.x*4){
++        int job=q+tid/128,vec=job%145,r=job/145,c=vec*128+t;
++        float y=0.f;
++        if(r<a.rows){
++            if(vec<132){
++                const bool local=c<cut;
++                float acc=0;
++#pragma unroll
++                for(int j=0;j<4;j++){
++                    int k=r-3+j;
++                    float x=k<0?a.history[(k+3)*C+c]:(local?a.proj[k*ld+c]:a.remote[k*a.n+c-cut]);
++                    acc+=a.w[4*c+j]*x;
++                    if(j==3)a.in[r*C+c]=x;
++                }
++                y=acc/(1.f+expf(-acc));
++            }else if(vec==132 && t<96){
++                float x=a.ab[96*r+t];
++                a.ab[96*r+t]=t<24?expf(-expf(a.alog[t])*softplusf(x+a.bias[t])):1.f/(1.f+expf(-x));
++            }else if(vec>132){
++                int g=c-128;
++                a.proj[r*ld+g]=a.remote[r*a.n+g-cut];
++            }
++        }
++        buf[tid]=y;
++        __syncthreads();
++        if(t<32 && vec<96){
++            float ss=0.f;
++#pragma unroll
++            for(int i=0;i<4;i++){float z=buf[tid+32*i];ss+=z*z;}
++            ss=warp_sum(ss);
++            if(t==0)buf[512+tid/128]=1.f/sqrtf(ss+1.e-6f);
++        }
++        __syncthreads();
++        if(vec<132 && r<a.rows)a.conv[r*C+c]=vec<96?y*buf[512+tid/128]:y;
++        __syncthreads();
++    }
++    grid.sync();
++    for(int b=blockIdx.x;b<96;b+=gridDim.x)
++        scan_rows<3,16>(b,a.conv,a.ab,96,a.state,a.next,a.rows,24,a.go);
++    grid.sync();
++    const int job=blockIdx.x*16+tid/32;
++    if(job<24*a.rows){
++        const int r=job/24,h=job%24;
++        float ss=0.f,v[2];
++#pragma unroll
++        for(int i=0;i<2;i++){
++            int c=h*64+lane+i*32;
++            float g=a.proj[r*ld+C+c];
++            v[i]=a.go[r*1536+c]*(g/(1.f+expf(-g)));
++            ss+=v[i]*v[i];
++        }
++        float inv=1.f/sqrtf(warp_sum(ss)/64.f+a.eps);
++#pragma unroll
++        for(int i=0;i<2;i++){
++            int c=h*64+lane+i*32;
++            q8_1_put(v[i]*inv*a.norm[c],static_cast<Q81*>(a.codes),r*1536+c);
++        }
++    }
++    grid.sync();
++    for(int b=blockIdx.x;b<192;b+=gridDim.x){
++        mx_mmvq_stage<46,1,16,false,16,false,true,0>(a.output,static_cast<const uint32_t*>(a.codes),a.upd,
++             1536,a.rows,432,3072,b*16,0,tid,buf);
++        __syncthreads();
++    }
++}
++}
++void grid_run(float* p,const float* remote,int n,const float* w,const float* hist,int rows,float* conv,float* in,float* ab,
++              const float* alog,const float* bias,const float* st,float* next,float* go,const float* norm,float eps,void* codes,
++              const uint8_t* output,float* upd,cudaStream_t stream){
++    fold::GridArgs a{p,remote,n,w,hist,rows,conv,in,ab,alog,bias,st,next,go,norm,eps,codes,output,upd};
++    static thread_local int blocks=0;
++    if(!blocks){
++        int dev,sm,k,coop;
++        if(cudaGetDevice(&dev)!=cudaSuccess || cudaDeviceGetAttribute(&coop,cudaDevAttrCooperativeLaunch,dev)!=cudaSuccess || !coop ||
++           cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,dev)!=cudaSuccess ||
++           cudaOccupancyMaxActiveBlocksPerMultiprocessor(&k,fold::recurrent,512,0)!=cudaSuccess || k<1)
++            throw std::runtime_error("NS_GRID no cooperative launch");
++        blocks=sm*k<192?sm*k:192;
++        std::fprintf(stderr,"NS_GRID active blocks=%d sm=%d occupancy=%d\n",blocks,sm,k);
++    }
++    void* args[]={&a};
++    auto rc=cudaLaunchCooperativeKernel((const void*)fold::recurrent,dim3(blocks),dim3(512),args,0,stream);
++    if(rc!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(rc));
++}
++}
++
++namespace basalt::models::mistral5::asym {
++namespace fold {
++// A grid on the helper stages the compact activation once, then reuses it across output tiles.
++__global__ void __launch_bounds__(512,2) helper_loop(const uint4* src,uint4* local,const uint8_t* w,float* out,int n,int rows){
++    auto g=cooperative_groups::this_grid();
++    __shared__ float buf[8*16*17];
++    int tid=threadIdx.x;
++    for(int i=blockIdx.x*512+tid;i<rows*216;i+=gridDim.x*512)local[i]=src[i];
++    g.sync();
++    for(int tile=blockIdx.x;tile<n/16;tile+=gridDim.x){
++        mx_mmvq_stage<46,1,16,false,16,false,true,0>(w,reinterpret_cast<const uint32_t*>(local),out,
++             3072,rows,864,n,tile*16,0,tid,buf);
++        __syncthreads();
++    }
++}
++// Persistent CTAs replay only the accepted prefix of each independent layer.
++// The state and history tasks have no cross-layer dependencies.
++__global__ void __launch_bounds__(256) replay(const float* in,const float* conv,const float* ab,
++                                              float* gs,float* history,int layers,int kept){
++    constexpr int C=16896, S=24*64*128, tiles=192, hist=66;
++    for(int job=blockIdx.x;job<layers*(tiles+hist);job+=gridDim.x){
++        int l=job/(tiles+hist),b=job%(tiles+hist);
++        if(b<tiles){
++            float* layer=gs+(size_t)l*S;
++            scan_rows<3,8>(b,conv+(size_t)l*kRows*C,ab+(size_t)l*kRows*96,96,layer,layer,kept,24,nullptr);
++        }else{
++            int c=(b-tiles)*256+threadIdx.x;
++            float* dst=history+l*3*C+c;
++            const float* src=in+l*kRows*C+c;
++            float x[3];
++#pragma unroll
++            for(int i=0;i<3;i++){int j=kept-3+i;x[i]=j<0?dst[(3+j)*C]:src[j*C];}
++#pragma unroll
++            for(int i=0;i<3;i++)dst[i*C]=x[i];
++        }
++    }
++}
++}
++void helper_grid(const void* src,void* local,const uint8_t* w,void* dst,int n,int rows,cudaStream_t stream){
++    static thread_local int blocks=0;
++    if(!blocks){
++        int dev,sm,k;
++        if(cudaGetDevice(&dev)!=cudaSuccess || cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,dev)!=cudaSuccess ||
++           cudaOccupancyMaxActiveBlocksPerMultiprocessor(&k,fold::helper_loop,512,0)!=cudaSuccess || k<1)
++            throw std::runtime_error("NS_GRID helper unavailable");
++        blocks=sm*k;
++        std::fprintf(stderr,"NS_HELPER active dev=%d blocks=%d sm=%d\n",dev,blocks,sm);
++    }
++    void* args[]={&src,&local,&w,&dst,&n,&rows};
++    auto rc=cudaLaunchCooperativeKernel((const void*)fold::helper_loop,dim3(blocks),dim3(512),args,0,stream);
++    if(rc!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(rc));
++}
++void replay_grid(const float* in,const float* conv,const float* ab,float* gs,float* hist,int layers,int kept,cudaStream_t stream){
++    static thread_local bool seen=false;
++    if(!seen)std::fprintf(stderr,"NS_REPLAY active layers=%d\n",layers);
++    seen=true;
++    fold::replay<<<336,256,0,stream>>>(in,conv,ab,gs,hist,layers,kept);
++    if(cudaPeekAtLastError()!=cudaSuccess)throw std::runtime_error("NS_REPLAY launch failed");
++}
++}
+--- a/stripe.hpp
++++ b/stripe.hpp
+@@ -27,6 +27,11 @@
+ void branch_near(const uint8_t*,const uint8_t*,const void*,void*,float*,float*,int,float,cudaStream_t);
+ void branch_far(const uint8_t*,const uint8_t*,const void*,void*,float*,int,float,cudaStream_t);
+ void branch_finish(float*,const float*,const float*,int,cudaStream_t);
++inline int grid_mode(){static const int m=[](){auto p=std::getenv("NS_GRID");return p?std::atoi(p):0;}();return m;}
++void helper_grid(const void*,void*,const uint8_t*,void*,int,int,cudaStream_t);
++void replay_grid(const float*,const float*,const float*,float*,float*,int,int,cudaStream_t);
++void grid_run(float*,const float*,int,const float*,const float*,int,float*,float*,float*,const float*,const float*,
++              const float*,float*,float*,const float*,float,void*,const uint8_t*,float*,cudaStream_t);
+ void fold_prep(float*,const float*,int,const float*,const float*,int,float*,float*,float*,const float*,const float*,cudaStream_t);
+ class Stripe {
+     static constexpr int K=3072,N=18432,cap=4,rowbytes=K/128*132,qbytes=K/32*36;
+@@ -316,11 +321,11 @@
+         {
+             core::OnDevice on(helper);
+             check(cudaStreamWaitEvent(compute,sent),"early activation");
+-            move_rows(x1,dx,qbytes,qbytes,rows,compute);
+             const int now=helper_rows(m.w,true,rows);
+             launched_rows=now;
+             const auto* suffix=far.at(m.w)+(size_t)(take-now)*rowbytes;
+-            kernels::native_mxfp8_mmvq(suffix,dx,(float*)y1,K,now,rows,compute);
++            if(grid_mode()==1 || grid_mode()==2)helper_grid(x1,dx,suffix,y1,now,rows,compute);
++            else {move_rows(x1,dx,qbytes,qbytes,rows,compute);kernels::native_mxfp8_mmvq(suffix,dx,(float*)y1,K,now,rows,compute);}
+             check(cudaEventRecord(computed,compute),"early result");
+         }
+     }
+@@ -359,9 +364,9 @@
+             if(!ahead){
+                 core::OnDevice on(helper);
+                 check(cudaStreamWaitEvent(compute,sent),"wait task");
+-                move_rows(x1,dx,qbytes,qbytes,rows,compute);
+                 const auto* suffix=it->second+(size_t)(take-n)*rowbytes;
+-                kernels::native_mxfp8_mmvq(suffix,dx,(float*)(route==2?y1:dy),K,n,rows,compute);
++                if(grid_mode()==1 || grid_mode()==2)helper_grid(x1,dx,suffix,route==2?y1:dy,n,rows,compute);
++                else {move_rows(x1,dx,qbytes,qbytes,rows,compute);kernels::native_mxfp8_mmvq(suffix,dx,(float*)(route==2?y1:dy),K,n,rows,compute);}
+                 if(route!=2)move_rows(dy,y1,n*4,n*4,rows,compute);
+                 check(cudaEventRecord(computed,compute),"send result");
+                 auto pre=next.find(m.w);

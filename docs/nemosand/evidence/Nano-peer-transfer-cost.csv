@@ -1,0 +1,5 @@
+Mode,Run,Tier lookups,Main %,Peer %,CPU %,CPU MB,CPU ms,CPU GB/s,Host wait peer ms
+Fused balanced,b0-a,1723792,38.4,55.8,5.8,347847,4954.0,70.2,4391.2
+Shared Q8,b1-a,1723688,38.2,56.0,5.7,346577,4936.2,70.2,4220.5
+Direct output,b2-a,1731364,38.1,56.2,5.7,346938,4935.2,70.3,4374.8
+Both,b3-a,1727493,38.1,56.2,5.7,346650,4956.8,69.9,4129.6

@@ -1,0 +1,9 @@
+task,text,tokens,input_sha256
+hold-0,"I have a north-facing balcony, two old tubs and a cat. Can you help me plan a tiny, low-maintenance herb garden? Explain your choices and give me a first-week checklist.",55,2c5f308f2e936f0b96cc500b22ba21251d7452a6dc1e2ed5050ef6437a8c2b53
+hold-1,Write a scene in which a bicycle courier recognizes her own handwriting on a parcel from ten years in the future. Let the reader notice the problem before the courier does.,51,4a04b8223d202ac3bb75a865f198e8d35fa958c52499c02ce0758e31a4ed0bd3
+hold-2,Έχω τέσσερις φίλους για φαγητό την Κυριακή. Θέλω να μαγειρέψω κάτι με ρεβίθια από το βράδυ του Σαββάτου. Τι να ετοιμάσω και πώς να το σερβίρω;,82,08dd0eef838b95e223d998a28a8f6d20a43e7fef10304946f9c7f2b92e4233cd
+hold-3,Πες μου μια σύντομη ιστορία για έναν φαροφύλακα που βρίσκει κάθε πρωί ένα διπλωμένο χαρτάκι με την πρόγνωση του καιρού για τον επόμενο μήνα.,64,78e8c3225206b07f2299714f6d8817259196e84ad3edf7a779e851d4a151b4b6
+hold-4,"A student thinks that the Moon changes shape because Earth casts a shadow on it. Use a lamp, a ball and a chair to help them test this idea, and explain what they will observe.",55,328dbcf98ae0c475aa1c4b0da1a6787d59b4d7e5686c13a0edffe30936042a83
+hold-5,"Write a Python function that merges sorted iterators lazily, preserving input order on ties. Show one example with repeated values and one with empty inputs. Explain the memory cost.",51,4e92ef62b74eb1e315866eac2884d51860d28c47655a3e8ad0f401ca1dce3141
+hold-6,"A small museum has a room with an echo. The curator wants wall treatments that leave most of the brick visible. Compare three options in plain English, with a way to test each one.",54,b54ea3da7988d5c724799c642e7d261a7e75ac94ddfbbc897da5cf5952ecc34b
+hold-7,"Write a note to a friend explaining a missed train, a borrowed cello and an unexpected invitation to play at a wedding. Make the ending warm and funny.",47,ac48d8672968cd6c28632bb6ed1145490de3b0ed89db6fcd5ce8f2d521facf2d

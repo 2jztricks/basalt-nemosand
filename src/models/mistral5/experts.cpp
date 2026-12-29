@@ -1,3 +1,8 @@
+#ifdef BASALT_NEMOSAND_M4
+extern thread_local int ns_peer_mask;
+#include <cstdio>
+#include <cstdlib>
+#endif  // BASALT_NEMOSAND_M4
 // src/models/mistral5/experts.cpp - see experts.hpp.
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/decode_copies.hpp"
@@ -135,7 +140,16 @@ struct TierExperts::Impl {
             }
             if (!any) continue;
             std::string err;
+#ifdef BASALT_NEMOSAND_M4
+            static const int mode=[](){const char* mask=std::getenv("NS_PEER_PIPE");return mask?std::atoi(mask):0;}();
+            struct ClearMask { ~ClearMask(){ns_peer_mask=0;} } reset;
+            ns_peer_mask=(!peer_only && rows<=32 && layer>=0 && layer<28 && width==768 && k==10) ? mode : 0;
+            auto layout400=layout;
+            layout400.down_sectors=tier->fmt(layer).down_sectors;
+            if (!ps[c]->launch_layout(layer, layout400, x_m, ids_m, rows, k, kind.data(), err, out_m)) {
+#else
             if (!ps[c]->launch_layout(layer, layout, x_m, ids_m, rows, k, kind.data(), err, out_m)) {
+#endif  // BASALT_NEMOSAND_M4
                 fail("the second card: " + err);
                 return;
             }
@@ -161,7 +175,20 @@ struct TierExperts::Impl {
         }
         const cpu::NativeFmt& f = tier->fmt(layer);
         for (int r = 0; r < rows; ++r)
+#ifdef BASALT_NEMOSAND_M4
+            if (quant[(size_t) r]) {
+                uint8_t* dst=acts + (size_t)r*cpu::kNativeActBytes;
+                if(!peer_only && layer<28 && rows<=32 && width==768 && f.act_bytes==816){
+                    const uint8_t* q=reinterpret_cast<const uint8_t*>(x_m+rows*width)+r*864;
+                    for(int i=0;i<24;i++){
+                        std::memcpy(dst+i*34,q+i*36,2);
+                        std::memcpy(dst+i*34+2,q+i*36+4,32);
+                    }
+                } else cpu::native_quant_act(f, x_m + (size_t) r * width, dst);
+            }
+#else
             if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
+#endif  // BASALT_NEMOSAND_M4
         if (nj > 0) {
             tier->pool()->start_split_multi_native(f, jobs.data(), nj);
             tier->pool()->finish_split_multi_native();
@@ -237,6 +264,18 @@ struct TierExperts::Impl {
                 h_tab[tab_n() + base + e] = r;
                 blob[base + e] = hb;
             }
+#ifdef BASALT_NEMOSAND_M4
+        }
+        static int probes=0;
+        if(++probes==2 || probes==100 || probes==500 || probes==1500){
+            std::string info;
+            for(int i=0;i<n_layers;i++){
+                int a=0,b=0;
+                for(int j=0;j<n_expert;j++){a+=h_tab[i*n_expert+j]!=0;b+=on_peer[i*n_expert+j]!=0;}
+                info+=" "+std::to_string(a)+"/"+std::to_string(b);
+            }
+            basalt::log::info("NS weights","placement %d %s",probes,info.c_str());
+#endif  // BASALT_NEMOSAND_M4
         }
         if (pd && !pd->push(stream, stream == nullptr, err)) {
             residency.fail();
@@ -316,6 +355,27 @@ struct TierExperts::Impl {
         int nu = 0;
         const int32_t* ids = nullptr;
         const size_t stride = log_stride(log_rows);
+#ifdef BASALT_NEMOSAND_M4
+        if (const char* path = std::getenv("NS_ROUTE_STATS")) {
+            static FILE* file=std::fopen(path,"wbx");
+            if (!file || n>320 || learn_layers!=28 || n_expert!=512 || k!=10) {
+                err="invalid route diagnostic layout"; return false;
+            }
+            uint16_t rec[4+28*320];
+            rec[0]=log_rows;rec[1]=learn_layers;rec[2]=k;rec[3]=0;
+            for(int l=0;l<learn_layers;l++) {
+                for(int i=0;i<n;++i) {
+                    const int e=h_log[(size_t)l*stride+i];
+                    if(e<0 || e>=n_expert) {err="invalid route diagnostic ID";return false;}
+                    const size_t j=(size_t)l*n_expert+e;
+                    rec[4+l*n+i]=e+(residency.on_card[j]?0:on_peer[j]?512:1024);
+                }
+            }
+            const size_t len=4+learn_layers*n;
+            if (std::fwrite(rec,2,len,file)!=len) {err="route write";return false;}
+        }
+
+#endif  // BASALT_NEMOSAND_M4
         const bool ok = learn_layers_ordered(
             learn_layers, layers_per_event, refill, wait_merge,
             [&](int l) {
@@ -402,7 +462,11 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
         cudaHostAlloc((void**) &p.h_log, p.log_bytes(rows_cap), cudaHostAllocDefault) != cudaSuccess ||
         cudaHostAlloc((void**) &p.bell, sizeof(MoeBell), cudaHostAllocMapped) != cudaSuccess ||
         cudaHostGetDevicePointer((void**) &p.bell_dev, p.bell, 0) != cudaSuccess ||
+#ifdef BASALT_NEMOSAND_M4
+        cudaHostAlloc((void**) &p.x_m, (size_t) rows_cap * p.width * sizeof(float)*2, mapped) != cudaSuccess ||
+#else
         cudaHostAlloc((void**) &p.x_m, (size_t) rows_cap * p.width * sizeof(float), mapped) != cudaSuccess ||
+#endif  // BASALT_NEMOSAND_M4
         cudaHostGetDevicePointer((void**) &p.x_dev, p.x_m, 0) != cudaSuccess ||
         cudaHostAlloc((void**) &p.ids_m, (size_t) p.pairs * sizeof(int32_t), mapped) != cudaSuccess ||
         cudaHostGetDevicePointer((void**) &p.ids_dev, p.ids_m, 0) != cudaSuccess || !(p.out_m = rows) ||
@@ -545,10 +609,22 @@ void TierExperts::merge_peer(int l, int rows, const int32_t* ids, float* out, cu
     moe_merge(ids, rows, p.k, p.d_tab + p.tab_n() + (size_t) l * p.n_expert, p.out_dev, out, p.width, p.bell_dev, p.seq, stream);
 }
 
+#ifdef BASALT_NEMOSAND_M4
+void moe_merge_rms(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* host_rows, float* out,
+               int width, MoeBell* bell, const uint32_t* seq, void* stream, const void* warm, size_t warm_bytes,
+               const PeerLink& link, const float* weights, const float* norm, float eps, float* dst);
+void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const void* warm,
+                        size_t warm_bytes, const float* weights, const float* norm, float eps, float* dst) {
+    Impl& p = *impl_;
+    if (dst) moe_merge_rms(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
+              p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{}, weights,norm,eps,dst);
+    else moe_merge(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
+#else
 void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const void* warm,
                         size_t warm_bytes) {
     Impl& p = *impl_;
     moe_merge(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
+#endif  // BASALT_NEMOSAND_M4
               p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{});
     if (l >= p.learn_layers) return;   // draft experts do not participate in promotions
     if ((l + 1) % p.layers_per_event && l + 1 < p.learn_layers) return;

@@ -1,0 +1,5 @@
+Trial,Prompt,Tokens,Decode ms,Tokens per second,Windows,Outputs per window,ms per window,Unused picks matching eventual output,Unused picks checked,Recycled proposals,Recycled accepted,All extension accepted,Entire extended window accepted
+ref-a,conv,2400,11547.1,207.84,1305,1.8391,8.8484,142,1178,0,0,0,0
+ref-a,prose,2400,11591.0,207.06,1400,1.7143,8.2793,162,1171,0,0,0,0
+w8-a,conv,2400,16665.0,144.01,1220,1.9672,13.6598,414,6995,4447,24,26,14
+w8-a,prose,2400,16249.2,147.7,1333,1.8005,12.1899,449,7809,5359,38,39,4

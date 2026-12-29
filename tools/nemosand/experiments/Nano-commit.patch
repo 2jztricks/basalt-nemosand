@@ -1,0 +1,90 @@
+--- a/src/models/mistral5/session.cpp
++++ b/src/models/mistral5/session.cpp
+@@ -539,15 +539,17 @@
+     const GdpShape& gs = g_.gdp;
+     const int64_t cc = gs.conv_cols();
+     const int stride = win_rows_ > kRows ? kSoloRows : kRows;
++    extern thread_local cudaStream_t gdp_lane;
++    const auto commit_stream = gdp_lane ? gdp_lane : stream_;
+     if (n < win_rows_ && stride > kRows) {
+         // The multi-layer replay uses the batch stride. Replay a wider partial record one layer at a time.
+         const size_t sf = (size_t) gs.heads * kGdpV * kGdpK;
+         for (int l = 0; l < g_.gdp_layers(); ++l) {
+             const size_t first = (size_t) l * stride;
+-            gdp_commit(rec_conv_ + first * cc, rec_ab_ + first * gs.heads * (1 + gs.n), gs_ + l * sf, 1, n, gs, stream_);
++            gdp_commit(rec_conv_ + first * cc, rec_ab_ + first * gs.heads * (1 + gs.n), gs_ + l * sf, 1, n, gs, commit_stream);
+         }
+     } else if (n < win_rows_) {
+-        gdp_commit(rec_conv_, rec_ab_, gs_, g_.gdp_layers(), n, gs, stream_);
++        gdp_commit(rec_conv_, rec_ab_, gs_, g_.gdp_layers(), n, gs, commit_stream);
+     } else if (win_inplace_) {
+         // The one-row window updated gs_ in place; gs_win_ was not written.
+     } else if (graphs_.empty()) {
+@@ -555,9 +557,9 @@
+         // Once a solo graph captures them the two buffers must stay in their roles.
+         std::swap(gs_, gs_win_);
+     } else {
+-        cudaMemcpyAsync(gs_, gs_win_, gs_floats_ * 4, cudaMemcpyDeviceToDevice, stream_);
++        cudaMemcpyAsync(gs_, gs_win_, gs_floats_ * 4, cudaMemcpyDeviceToDevice, commit_stream);
+     }
+-    gdp_conv_commit(rec_in_, cc, (int64_t) stride * cc, gconv_, g_.gdp_layers(), n, gs, stream_);
++    gdp_conv_commit(rec_in_, cc, (int64_t) stride * cc, gconv_, g_.gdp_layers(), n, gs, commit_stream);
+     if (m_.mtp()) {
+         // the rows whose next token is known: the row before the window (h_last_) and the kept rows but the last
+         const int64_t from = std::max(mtp_next_, win_pos_ - 1), to = win_pos_ + n - 1;   // [from, to)
+--- a/src/models/mistral5/session_mtp.cpp
++++ b/src/models/mistral5/session_mtp.cpp
+@@ -21,6 +21,44 @@
+ #include <stdexcept>
+ 
+ namespace basalt::models::mistral5 {
++// Single-device, one-slot experiment. The main stream owns MTP and copies
++// of history. Only disjoint GDP state and convolution records run here.
++thread_local cudaStream_t gdp_lane = nullptr;
++namespace {
++struct CommitLane {
++    cudaStream_t lane = nullptr;
++    cudaEvent_t fork = nullptr, done = nullptr;
++    CommitLane() {
++        if (std::getenv("NS_SERIAL_COMMIT")) return;
++        if (cudaStreamCreateWithFlags(&lane, cudaStreamNonBlocking) == cudaSuccess &&
++            cudaEventCreateWithFlags(&fork, cudaEventDisableTiming) == cudaSuccess &&
++            cudaEventCreateWithFlags(&done, cudaEventDisableTiming) == cudaSuccess)
++            std::fprintf(stderr,"GDP concurrent commit ready\n");
++    }
++    ~CommitLane() {
++        if (lane) cudaStreamDestroy(lane);
++        if (fork) cudaEventDestroy(fork);
++        if (done) cudaEventDestroy(done);
++    }
++};
++struct CommitScope {
++    CommitLane& c;
++    cudaStream_t main;
++    bool active;
++    CommitScope(CommitLane& ctx, cudaStream_t s):c(ctx),main(s),
++        active(c.done && cudaEventRecord(c.fork, main)==cudaSuccess &&
++               cudaStreamWaitEvent(c.lane,c.fork,0)==cudaSuccess) {
++        if (active) gdp_lane = c.lane;
++    }
++    ~CommitScope() {
++        gdp_lane = nullptr;
++        if (active && (cudaEventRecord(c.done,c.lane)!=cudaSuccess ||
++                       cudaStreamWaitEvent(main,c.done,0)!=cudaSuccess))
++            cudaStreamSynchronize(c.lane);
++    }
++};
++}
++
+ namespace bk = basalt::kernels;
+ 
+ // The MTP caches of positions pos0 .. pos0 + rows: row i reads the embedding of next[i] and the final state h[i].
+@@ -317,6 +355,8 @@
+ 
+ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
+     if (m_.tp2()) return draft_begin_tp2(anchor, pos, n);
++    static thread_local CommitLane commit;
++    CommitScope overlap(commit,stream_);
+     if (model::Result r = draft_ready(pos, n); !r.ok() || n == 0) return r;
+     std::string err;
+     for (int j = 0; j < kMaxDrafts; ++j) ds_.io_h[j] = (int32_t) (pos - 1 + j);

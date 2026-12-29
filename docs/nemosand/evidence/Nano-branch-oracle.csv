@@ -1,0 +1,9 @@
+Passage,Relaxation,Positions,Steps,Mean outputs,Mean ms,Estimated t/s,Steps at least 8 outputs
+conv,32 choices interpolated,1009,214,4.715,9.456,498.6,32
+conv,32 choices cheaper measured neighbor,1009,218,4.628,7.763,596.23,22
+conv,perfect 15 interpolated,1009,64,15.766,20.861,755.75,64
+conv,perfect 15 cheaper measured neighbor,1009,68,14.838,16.786,883.95,67
+prose,32 choices interpolated,1009,289,3.491,7.637,457.13,12
+prose,32 choices cheaper measured neighbor,1009,289,3.491,6.649,525.06,8
+prose,perfect 15 interpolated,1009,64,15.766,18.026,874.58,63
+prose,perfect 15 cheaper measured neighbor,1009,68,14.838,14.966,991.43,67

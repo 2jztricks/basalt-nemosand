@@ -1,0 +1,37 @@
+Task,Method,Allocation,Passes,Linear,Sibling at one,Sibling at two,Tokens per pass,Estimated t/s,Max extra us per pass before loss
+conv,stock,Three sequential,738,738,0,0,2.30081,267.65,0.0
+conv,stock,First sibling,773,0,773,0,2.19664,255.54,-389.22
+conv,stock,Second sibling,795,0,0,795,2.13585,248.46,-616.33
+conv,stock,Confidence 0.5,712,457,162,93,2.38483,277.43,313.91
+conv,stock,Confidence 0.75,711,455,176,80,2.38819,277.82,326.44
+conv,stock,Confidence 1,711,454,184,73,2.38819,277.82,326.44
+conv,stock,Confidence 1.25,710,449,192,69,2.39155,278.21,339.01
+conv,stock,Confidence 1.5,709,439,206,64,2.39492,278.6,351.61
+conv,stock,Hindsight,685,628,38,19,2.47883,288.36,665.11
+conv,crown,Three sequential,744,744,0,0,2.28226,265.5,0.0
+conv,crown,First sibling,776,0,776,0,2.18814,254.55,-354.48
+conv,crown,Second sibling,791,0,0,791,2.14665,249.72,-510.77
+conv,crown,Confidence 0.5,719,290,300,129,2.36161,274.73,298.89
+conv,crown,Confidence 0.75,716,285,307,124,2.37151,275.88,336.16
+conv,crown,Confidence 1,716,279,321,116,2.37151,275.88,336.16
+conv,crown,Confidence 1.25,719,271,337,111,2.36161,274.73,298.89
+conv,crown,Confidence 1.5,720,263,350,107,2.35833,274.35,286.54
+conv,crown,Hindsight,676,608,44,24,2.51183,292.2,864.71
+prose,stock,Three sequential,598,598,0,0,1.96823,243.52,0.0
+prose,stock,First sibling,585,0,585,0,2.01197,248.93,179.61
+prose,stock,Second sibling,609,0,0,608,1.93268,239.12,-145.99
+prose,stock,Confidence 0.5,575,305,171,99,2.04696,253.26,323.29
+prose,stock,Confidence 0.75,577,298,183,96,2.03986,252.39,294.16
+prose,stock,Confidence 1,576,289,192,95,2.0434,252.82,308.7
+prose,stock,Confidence 1.25,575,287,203,85,2.04696,253.26,323.29
+prose,stock,Confidence 1.5,575,277,212,86,2.04696,253.26,323.29
+prose,stock,Hindsight,536,473,43,20,2.1959,271.69,934.89
+prose,crown,Three sequential,548,548,0,0,2.14781,265.74,0.0
+prose,crown,First sibling,561,0,561,0,2.09804,259.58,-187.29
+prose,crown,Second sibling,573,0,0,572,2.0541,254.15,-352.63
+prose,crown,Confidence 0.5,522,160,263,99,2.25479,278.98,402.57
+prose,crown,Confidence 0.75,522,155,267,100,2.25479,278.98,402.57
+prose,crown,Confidence 1,522,152,279,91,2.25479,278.98,402.57
+prose,crown,Confidence 1.25,524,147,290,87,2.24618,277.91,370.18
+prose,crown,Confidence 1.5,524,143,301,80,2.24618,277.91,370.18
+prose,crown,Hindsight,494,434,41,19,2.38259,294.79,883.49

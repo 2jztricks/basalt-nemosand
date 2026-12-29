@@ -1,0 +1,126 @@
+--- a/src/kernels/cuda/native_mmvq_mx.cu
++++ b/src/kernels/cuda/native_mmvq_mx.cu
+@@ -791,6 +791,37 @@
+     if (e != cudaSuccess) throw std::runtime_error(std::string("native MXFP8 packed MMVQ launch: ") + cudaGetErrorString(e));
+ }
+ 
++bool ns_gdp_pairs(uint8_t* weights, int n_in, void* scratch, size_t bytes, bool& packed) {
++    packed = false;
++    if(n_in!=3072)return false;
++    const size_t size = 18432ull * (size_t) (n_in / 128) * kMxBlock;
++    if (!scratch || bytes < size + sizeof(unsigned)) return true;
++    auto* dst = static_cast<uint8_t*>(scratch);
++    auto* flag = reinterpret_cast<unsigned*>(dst + size);
++    if (cudaMemset(flag, 0, sizeof(unsigned)) != cudaSuccess) return false;
++    pair_layout<<<dim3(1152, (unsigned) (n_in / 256)), 256>>>(weights, dst, n_in, flag);
++    unsigned invalid = 1;
++    if (cudaGetLastError() != cudaSuccess ||
++        cudaMemcpy(&invalid, flag, sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess)
++        return false;
++    if (invalid) return true;
++    if (cudaMemcpy(weights, dst, size, cudaMemcpyDeviceToDevice) != cudaSuccess) return false;
++    packed = true;
++    return true;
++}
++
++
++void ns_gdp_product(const uint8_t* w,const void* xq,float* y,int ncols,void* stream) {
++    const auto* x=static_cast<const uint32_t*>(xq);
++    const auto s=static_cast<cudaStream_t>(stream);
++    if(ncols<=8)
++        launch_pdl(mx_mmvq_kernel<46,1,16,false,16,3072,true>,dim3(1152),dim3(512),0,s,w,x,y,3072,18432,18432,ncols);
++    else if(ncols<=16)
++        launch_pdl(mx_mmvq_kernel<46,2,16,false,16,0,true>,dim3(1152),dim3(512),0,s,w,x,y,3072,18432,18432,ncols);
++    else
++        launch_pdl(mx_mmvq_kernel<46,4,8,false,16,0,true>,dim3(1152),dim3(256),0,s,w,x,y,3072,18432,18432,ncols);
++    if(const cudaError_t e=cudaGetLastError();e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));
++}
+ bool native_mxfp8_pairs(uint8_t* weights, int n_in, void* scratch, size_t bytes, bool& packed) {
+     packed = false;
+     if (n_in != 2048 && n_in != 4096 && n_in != 6144 && n_in != 12288) return true;
+@@ -839,7 +870,9 @@
+         return false;
+     const auto s = static_cast<cudaStream_t>(stream);
+     const auto* x = static_cast<const uint32_t*>(xq);
+-    if (K == 3072 && !paired && rows >= 2048 && rows <= 262144) {
++    if (K==3072 && paired && rows==18432) {
++        product32<3072,true,16>(w,x,y,rows,scratch,s);
++    } else if (K == 3072 && !paired && rows >= 2048 && rows <= 262144) {
+         product32<3072, false, 16>(w, x, y, rows, scratch, s);
+     } else if (rows == 3072 && K == 1536 && !paired) {
+         product32<1536, false, 8>(w, x, y, rows, scratch, s);
+--- a/src/models/mistral5/session_forward.cpp
++++ b/src/models/mistral5/session_forward.cpp
+@@ -21,6 +21,7 @@
+ #include <cmath>
+ #include <utility>
+ 
++namespace basalt::kernels {void ns_gdp_product(const uint8_t*,const void*,float*,int,void*);}
+ namespace basalt::models::mistral5 {
+ static int mk_mode() {
+     static const int mode=[](){const char* v=std::getenv("NS_MK_MASK");return v?std::atoi(v):0;}();
+@@ -151,6 +152,7 @@
+         return;
+     if (m.paired) {
+         if (rows > 32) throw std::runtime_error("mistral5 decode: paired MXFP8 weight exceeds 32 rows");
++        if(m.K==3072 && m.rows==18432){bk::ns_gdp_product(m.w,w.xq,y,rows,stream_);return;}
+         bk::native_mxfp8_paired_mmvq(m.w, w.xq, y, (int) m.K, rows, stream_);
+         return;
+     }
+--- a/src/models/mistral5/model.cpp
++++ b/src/models/mistral5/model.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include <cstdlib>
+ #include <sstream>
+ #include <stdexcept>
+@@ -40,6 +41,7 @@
+ #include <cstdio>
+ #include <iterator>
+ 
++namespace basalt::kernels {bool ns_gdp_pairs(uint8_t*,int,void*,size_t,bool&);}
+ namespace basalt::models::mistral5 {
+ namespace {
+ 
+@@ -753,7 +755,9 @@
+ bool Mistral5Model::pack_paired_downs(int rank, std::string& err) {
+     if (slots_ > 1) return true;   // batch windows can exceed 32 rows; keep paired layout for solo windows
+     namespace mx = basalt::prefill::mxfp8;
+-    auto fits = [](const Mx8& m) {
++    const bool pack_gdp=!tp2_ && rank==0 && std::getenv("NS_DENSE") && std::atoi(std::getenv("NS_DENSE"))==1;
++    auto fits = [pack_gdp](const Mx8& m) {
++        if(pack_gdp && m.w && m.rows==18432 && m.K==3072)return mx::dense_paired_shape_fits(m.K,m.rows,m.w);
+         if (!m.w || m.rows != 3072 || (m.K != 2048 && m.K != 4096 && m.K != 6144 && m.K != 12288)) return false;
+         return mx::dense_paired_shape_fits(m.K, m.rows, m.w);
+     };
+@@ -762,6 +766,7 @@
+         if (fits(m)) max_b = std::max(max_b, mx8_bytes(m.rows, m.K));
+     };
+     for (const BlockWeights& b : blocks_[rank]) {
++        if(pack_gdp && b.b.kind==Kind::Gdp)check_m(b.gdp.in);
+         if (b.b.kind == Kind::Mlp) check_m(b.down);
+         if (b.moe.layer >= 0) check_m(b.moe.sh_down);
+     }
+@@ -778,6 +783,14 @@
+     auto pack_m = [&](Mx8& m) {
+         if (!ok || !fits(m)) return;
+         bool packed = false;
++        if (m.rows==18432 && m.K==3072) {
++            if(!kernels::ns_gdp_pairs(const_cast<uint8_t*>(m.w),3072,scr,sb,packed)){
++                err="paired GDP pack failed";ok=false;return;
++            }
++            m.paired=packed;
++            if(packed) std::fprintf(stderr,"NS_DENSE GDP 3072x18432 paired\n");
++            return;
++        }
+         if (!kernels::native_mxfp8_pairs(const_cast<uint8_t*>(m.w), (int) m.K, scr, sb, packed)) {
+             err = "paired MXFP8 down pack failed";
+             ok = false;
+@@ -786,6 +799,7 @@
+         m.paired = packed;
+     };
+     for (BlockWeights& b : blocks_[rank]) {
++        if(pack_gdp && b.b.kind==Kind::Gdp)pack_m(b.gdp.in);
+         if (b.b.kind == Kind::Mlp) pack_m(b.down);
+         if (b.moe.layer >= 0) pack_m(b.moe.sh_down);
+     }

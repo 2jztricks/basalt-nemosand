@@ -26,6 +26,15 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Private, single-slot Linux research build. The standard engine stays unchanged.
+option(BASALT_NEMOSAND_M4 "Build the Mistral 5 Nano text-only M4 research engine" OFF)
+if(BASALT_NEMOSAND_M4)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" OR NOT BASALT_MODELS STREQUAL "mistral5")
+    message(FATAL_ERROR "NemoSand M4 requires Linux x86_64 and -DBASALT_MODELS=mistral5")
+  endif()
+  add_compile_definitions(BASALT_NEMOSAND_M4=1)
+endif()
+
 option(BUILD_TESTING "Build the tests and parity programs" OFF)
 option(BASALT_BUILD_BENCH "Build microbenchmark executables when BUILD_TESTING is ON" OFF)
 # Covers the project's own C++ and CUDA sources only; off by default so a newer compiler's new warning cannot break a user build.

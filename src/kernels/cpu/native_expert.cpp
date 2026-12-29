@@ -392,8 +392,25 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
         for (int t = 0; t < nt; ++t)
             for (int r = r0; r < r1; ++r) {
                 // The positive cap preserves the sign. A nonpositive row squares to +0 after ReLU.
+#ifdef BASALT_NEMOSAND_M4
+float x=ff[t][r],v=0.f;
+                if(x>0.f){
+                    const float u=x*.0625f;
+                    if(f.down_sectors && c==16.f && u<0.6f){
+                        auto coeff=[](uint32_t val){float y;std::memcpy(&y,&val,4);return y;};
+                        const float z=u*u;
+                        const float p0=std::fma(z,coeff(0x3c80f082u),coeff(0xbd563caeu));
+                        const float p1=std::fma(z,p0,coeff(0x3e085941u));
+                        const float p2=std::fma(z,p1,coeff(0xbeaaa9edu));
+                        v=16.f*std::fma(z*p2,u,u);
+                    }else{
+                        v=c*std::tanh(x/c);
+                    }
+                }
+#else
                 const float x = ff[t][r];
                 const float v = x <= 0.f && std::isfinite(c) ? 0.f : c * std::tanh(x / c);
+#endif  // BASALT_NEMOSAND_M4
                 ff[t][r] = v * v;
             }
         return;

@@ -1,0 +1,52 @@
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -1722,6 +1722,8 @@
+         auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
+         cb(cur, "attn_norm", il);
+         ggml_build_forward_expand(gf, cur);
++        // Preserve the full graph before this layer including all state writes.
++        const int boundary = ggml_graph_n_nodes(gf);
+         if (hparams.is_recr(il)) {
+             cur = build_gdp(inp->get_recr(), cur, il);
+         } else {
+@@ -1731,7 +1733,30 @@
+         if (l.ffn_norm) {
+             cur = read(l.hc_ffn_read, l.ffn_norm, il);
+             if (shortcut) {
++                const int route_begin = ggml_graph_n_nodes(gf);
+                 cur = build_moe(cur, shortcut, il);
++                // The exact router consumes the pre-attention shortcut. Bring its
++                // lookup and side-stream fills forward over independent attention.
++                // Keep all cache assignments in layer order, including bookkeeping.
++                if (n_tokens <= 8 && std::getenv("NS_EARLY_ROUTE")) {
++                    auto ** nodes = ggml_graph_nodes(gf);
++                    const int end = ggml_graph_n_nodes(gf);
++                    int after = route_begin;
++                    for (int j=route_begin; j<end; ++j) {
++                        if (std::strcmp(nodes[j]->name, "ns_cache_book")==0) { after=j+1; break; }
++                    }
++                    bool ok = after > route_begin && route_begin > boundary;
++                    for (int j=route_begin; ok && j<after; ++j) {
++                        for (auto * in : nodes[j]->src) {
++                            if (!in) continue;
++                            if (std::find(nodes+boundary,nodes+route_begin,in)!=nodes+route_begin) {ok=false; break;}
++                        }
++                    }
++                    if (ok) {
++                        std::rotate(nodes+boundary,nodes+route_begin,nodes+after);
++                        if (il == 12) std::fprintf(stderr,"ns early route il=%d nt=%lld advanced=%d over=%d\n",il,(long long)n_tokens,after-route_begin,route_begin-boundary);
++                    }
++                }
+             } else {
+                 cur = build_ffn(cur,
+                         l.ffn_up,   nullptr,
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -3026,6 +3026,7 @@
+ 
+         ggml_tensor * book = pimpl->build_book(ctx0, pimpl->groups[ig], key_il, assign);
+         ggml_backend_sched_set_tensor_backend(g.sched, book, pimpl->backend(il));
++        ggml_set_name(book, "ns_cache_book");
+         ggml_build_forward_expand(g.gf, book);
+ 
+         auto plane = [&](ggml_tensor * lookup, int k) {

@@ -1,0 +1,115 @@
+--- a/rows.cu
++++ b/rows.cu
+@@ -290,7 +290,7 @@
+ /// pdl_wait() using plain __ldg, then consumes them after pdl_wait() before entering the main loop at m = 1.
+ /// PK: the activations are the packed records of native_mxfp8_pack_act, read as two 8-byte loads a column tile.
+ template <int TY, int CT, int WPB, bool BF16_U4, int RPB = 16, bool GATHER = false, bool COHERENT_X = false,
+-          int STAGE = 0, bool PAIRS = false, bool PK = false, bool VEC = false>
++          int STAGE = 0, bool PAIRS = false, bool PK = false, bool VEC = false, bool FOUR = false>
+ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base, const uint32_t* x_base,
+                                               float* __restrict__ y_base, int n_in, int ncols, int64_t x_col_words,
+                                               int64_t y_col_stride, int row0, int col0, int tid, float* s_part,
+@@ -561,17 +561,25 @@
+             } else {
+                 val = acc[ct][0][q];
+             }
+-            s_part[(col * RPB + row) * (WPB + 1) + wp_hi * 8 + wp_lo] = val;
++            if constexpr(FOUR) {
++                static_assert(CT==1 && RPB==16 && (WPB==8 || WPB==16));
++                // Inactive MMA columns still participate in the instruction.
++                // Keep only columns 0..3. For each warp 64 consecutive results.
++                if (col<4) s_part[wp*64 + col*16 + row]=val;
++            } else s_part[(col * RPB + row) * (WPB + 1) + wp_hi * 8 + wp_lo] = val;
+         }
+         __syncthreads();
+         for (int idx = tid; idx < 8 * RPB; idx += kThreads) {
+             const int row = idx & (RPB - 1), col = idx / RPB;
+             if (col0 + 8 * ct + col >= ncols) continue;
+-            const float* p = s_part + (col * RPB + row) * (WPB + 1);
++            const float* p = s_part + (FOUR ? idx : (col * RPB + row) * (WPB + 1));
+             float wv[8];
+ #pragma unroll
+             for (int w = 0; w < 8; ++w) {
+-                if constexpr (WPB == 8) {
++                if constexpr(FOUR) {
++                    if constexpr(WPB==8)wv[w]=p[64*w];
++                    else wv[w]=__fadd_rn(p[64*w],p[64*(w+8)]);
++                } else if constexpr (WPB == 8) {
+                     wv[w] = p[w];
+                 } else if constexpr (WPB == 16) {
+                     wv[w] = __fadd_rn(p[w], p[8 + w]);
+@@ -1006,15 +1014,20 @@
+ namespace basalt::models::mistral5::asym {
+ namespace fold {
+ // A grid on the helper stages the compact activation once, then reuses it across output tiles.
+-template<int W,bool V>
++__global__ void __launch_bounds__(512,2) four_main(const uint8_t* w,const uint32_t* x,float* y,int stride,int rows){
++    __shared__ float buf[16*64];
++    mx_mmvq_stage<46,1,16,false,16,false,true,0,false,false,false,true>(w,x,y,
++        3072,rows,864,stride,blockIdx.x*16,0,threadIdx.x,buf);
++}
++template<int W,bool V,bool FOUR=false>
+ __global__ void __launch_bounds__((32*W),2) helper_loop(const uint4* src,uint4* local,const uint8_t* w,float* out,int n,int rows){
+     auto g=cooperative_groups::this_grid();
+-    __shared__ float buf[8*16*(W+1)];
++    __shared__ float buf[FOUR ? 64*W : 8*16*(W+1)];
+     int tid=threadIdx.x;
+     for(int i=blockIdx.x*(32*W)+tid;i<rows*216;i+=gridDim.x*(32*W))local[i]=src[i];
+     g.sync();
+     for(int tile=blockIdx.x;tile<n/16;tile+=gridDim.x){
+-        mx_mmvq_stage<46,1,W,false,16,false,true,0,false,false,V>(w,reinterpret_cast<const uint32_t*>(local),out,
++        mx_mmvq_stage<46,1,W,false,16,false,true,0,false,false,V,FOUR>(w,reinterpret_cast<const uint32_t*>(local),out,
+              3072,rows,864,n,tile*16,0,tid,buf);
+         __syncthreads();
+     }
+@@ -1042,10 +1055,19 @@
+     }
+ }
+ }
++void four_grid(const void* w,const void* q,float* y,int n,int ld,int rows,cudaStream_t st) {
++    static thread_local bool seen=false;
++    if(!seen){std::fprintf(stderr,"NS_FOUR primary rows=%d n=%d ld=%d\n",rows,n,ld);seen=true;}
++    fold::four_main<<<n/16,512,0,st>>>(static_cast<const uint8_t*>(w),static_cast<const uint32_t*>(q),y,ld,rows);
++    if(cudaPeekAtLastError()!=cudaSuccess)throw std::runtime_error("NS_FOUR launch failed");
++}
+ void helper_grid(const void* src,void* local,const uint8_t* w,void* dst,int n,int rows,cudaStream_t stream){
+     static const int mode=[](){auto p=std::getenv("NS_VECTOR");return p?std::atoi(p):0;}();
+     const int threads=mode==2?256:512;
+-    auto fn=mode==2?fold::helper_loop<8,true>:mode==1?fold::helper_loop<16,true>:fold::helper_loop<16,false>;
++    static const int reduced=[](){auto p=std::getenv("NS_FOUR");return p?std::atoi(p):0;}();
++    const bool narrow=(reduced==2 && mode==2);
++    if(narrow && (rows<1 || rows>4))throw std::runtime_error("NS_FOUR invalid width");
++    auto fn=narrow?fold::helper_loop<8,true,true>:mode==2?fold::helper_loop<8,true>:mode==1?fold::helper_loop<16,true>:fold::helper_loop<16,false>;
+     static thread_local int blocks=0;
+     if(!blocks){
+         int dev,sm,k;
+@@ -1053,6 +1075,7 @@
+            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&k,fn,threads,0)!=cudaSuccess || k<1)
+             throw std::runtime_error("NS_GRID helper unavailable");
+         blocks=sm*k;
++        if(narrow)std::fprintf(stderr,"NS_FOUR helper blocks=%d\n",blocks);
+         if(mode)std::fprintf(stderr,"NS_VECTOR launch=%d threads=%d blocks=%d\n",mode,threads,blocks);
+         std::fprintf(stderr,"NS_HELPER active dev=%d blocks=%d sm=%d\n",dev,blocks,sm);
+     }
+--- a/stripe.hpp
++++ b/stripe.hpp
+@@ -29,6 +29,7 @@
+ void branch_far(const uint8_t*,const uint8_t*,const void*,void*,float*,int,float,cudaStream_t);
+ void branch_finish(float*,const float*,const float*,int,cudaStream_t);
+ inline int grid_mode(){static const int m=[](){auto p=std::getenv("NS_GRID");return p?std::atoi(p):0;}();return m;}
++void four_grid(const void*,const void*,float*,int,int,int,cudaStream_t);
+ void helper_grid(const void*,void*,const uint8_t*,void*,int,int,cudaStream_t);
+ void replay_grid(const float*,const float*,const float*,float*,float*,int,int,cudaStream_t);
+ void grid_run(float*,const float*,int,const float*,const float*,int,float*,float*,float*,const float*,const float*,
+@@ -383,7 +384,10 @@
+                 check(cudaStreamWaitEvent(edge,sent),"wait activation");
+                 kernels::bf16_gemv_fp32_mmvf_multi(xa,K,ab_w,ab,96,K,96,rows,edge);
+             }
+-            kernels::native_mxfp8_mmvq_strided(m.w,q,y,K,N-n,N,rows,st);
++            static const int narrow=[](){auto p=std::getenv("NS_FOUR");return p?std::atoi(p):0;}();
++            if(narrow && rows>=1 && rows<=4 && K==3072 && (N-n)%16==0)
++                four_grid(m.w,q,y,N-n,N,rows,st);
++            else kernels::native_mxfp8_mmvq_strided(m.w,q,y,K,N-n,N,rows,st);
+             if(expert)mark(3,st);
+             if(!ahead){
+                 core::OnDevice on(helper);

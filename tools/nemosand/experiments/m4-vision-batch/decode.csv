@@ -1,0 +1,9 @@
+pool,case,seed,input,reused,generated,decode_ms,http_s,answer_sha256_prefix
+reserved,conv,1,39,0,2365,10549,10.809,c3a5045e5a6921bb
+reserved,prose,1,22,0,1536,6910,7.014,d35bd74cfc57c1b4
+reserved,prose,3,22,21,1280,5589,5.601,62bb87fb76bed4e2
+reserved,conv,3,39,38,1380,6598,6.718,e446ab48aa47a403
+elastic,conv,1,39,38,2365,8540,8.579,c3a5045e5a6921bb
+elastic,prose,1,22,21,1536,6017,6.041,d35bd74cfc57c1b4
+elastic,prose,3,22,21,1280,4782,4.797,62bb87fb76bed4e2
+elastic,conv,3,39,38,1380,5280,5.294,e446ab48aa47a403

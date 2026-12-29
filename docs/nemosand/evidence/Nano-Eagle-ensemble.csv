@@ -1,0 +1,9 @@
+Prompt,Methods,Width,Mean outputs,Steps,Free proposal projection,At least 3 /1009,At least 7 /1009
+conv,Best whole chain,4,2.433,436,270.29,274,
+conv,Best whole chain,8,2.715,419,186.78,274,24
+conv,Free token mixing,4,2.454,433,272.16,288,
+conv,Free token mixing,8,2.794,411,190.41,288,31
+prose,Best whole chain,4,2.213,465,277.59,178,
+prose,Best whole chain,8,2.31,450,194.32,178,2
+prose,Free token mixing,4,2.235,458,281.83,188,
+prose,Free token mixing,8,2.347,441,198.28,188,3

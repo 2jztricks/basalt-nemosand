@@ -1,0 +1,47 @@
+diff --git a/src/program/serve/session_request.cpp b/src/program/serve/session_request.cpp
+index a79f836bf..4500e053b 100644
+--- a/src/program/serve/session_request.cpp
++++ b/src/program/serve/session_request.cpp
+@@ -91,6 +91,11 @@ void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
+ }
+ 
+ void SessionRequest::fill_drafts(int T, bool from_sfx) {
++    if (ppl != nullptr && !req_ppl_force) {
++        own_drafts_ = false;
++        grammar_mutated_ = false;
++        return;
++    }
+     for (int i = 1; i < T; ++i) window[(size_t) i] = from_sfx ? sbuf_[(size_t) i - 1] : drafts_[(size_t) i - 1];
+     own_drafts_ = !from_sfx;
+     grammar_mutated_ = false;
+@@ -155,6 +160,11 @@ bool SessionRequest::run_window(int T, int e0, int&) {
+     tree_acc_ = -1;
+     if (T > 1 && e0 == 0 && own_drafts_ && !grammar_mutated_ && ppl == nullptr) d.tree_accepted = &tree_acc_;
+     const basalt::model::Result r = rt_.session().decode_window(d);
++    if (r.ok() && ppl != nullptr && !req_ppl_score && draft_log_ != nullptr) {
++        std::fprintf(draft_log_, "P %lld", (long long)p);
++        for (int i = 0; i < T; ++i) std::fprintf(draft_log_, " %d", (int)outv[i]);
++        std::fputc('\n', draft_log_);
++    }
+     if (r.ok() && tree_acc_ >= 0)
+         for (int i = 1; i <= tree_acc_; ++i) window[(size_t) i] = outv[(size_t) i - 1];
+     refused_ = r.status == basalt::model::Status::Refused;
+diff --git a/src/program/serve/session_request_read.cpp b/src/program/serve/session_request_read.cpp
+index 76a8fe440..5fb218c43 100644
+--- a/src/program/serve/session_request_read.cpp
++++ b/src/program/serve/session_request_read.cpp
+@@ -104,6 +104,14 @@ std::string SessionRequest::rows_needed(int64_t from) const {
+ // Each picture's (or video group's) rows from the request's embeddings file take `hdr[1]` pad tokens in the prompt;
+ // models without an image-start marker may place adjacent pictures in one contiguous pad run.
+ Flow SessionRequest::prepare_image() {
++    // Isolated timing build. Only activate in the dedicated test unit.
++    if (std::getenv("NS_FIXED_VERIFY") && n == 1056 && max_new > 1100 && max_new <= 1132) {
++        req_score = 31;
++        req_ppl_t = (int)max_new - 1100;
++        req_ppl_score = 0;
++        req_ppl_force = 0;
++        runtime_.o.ppl_out = "/dev/null";
++    }
+     if (const Flow flow = begin_quality_gate(runtime_.o.ppl_base, runtime_.o.ppl_out, max_verify_window()); flow != Flow::proceed) return flow;
+     if (!geni) return Flow::proceed;
+     std::string bad;

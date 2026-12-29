@@ -1,0 +1,13 @@
+Run,Seed,Phase,Whole windows,Tokens in windows,Elapsed ms,Approx tokens per second,Tokens accepted via suffix,Tokens per step
+4-ref-finish,9125,reasoning,2571,5772,23502.09,245.6,346,2.25
+4-ref-finish,9125,answer,97,845,1685.79,501.2,651,8.71
+4-ref-finish,9126,reasoning,2152,4400,18627.64,236.2,48,2.04
+4-ref-finish,9126,answer,281,696,2650.29,262.6,17,2.48
+4-sc-finish-actual-full-big,9125,reasoning,1584,3289,13366.76,246.1,169,2.08
+4-sc-finish-actual-full-big,9125,answer,166,710,1743.53,407.2,242,4.28
+4-sc-finish-actual-full-big,9126,reasoning,1696,3364,13809.36,243.6,39,1.98
+4-sc-finish-actual-full-big,9126,answer,83,629,1104.5,569.5,415,7.58
+4-sp-finish,9125,reasoning,1368,2640,10717.48,246.3,32,1.93
+4-sp-finish,9125,answer,230,693,2048.82,338.2,64,3.01
+4-sp-finish,9126,reasoning,1999,4051,15874.14,255.2,33,2.03
+4-sp-finish,9126,answer,7,26,68.12,381.7,5,3.71

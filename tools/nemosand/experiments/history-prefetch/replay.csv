@@ -1,0 +1,13 @@
+arm,workload,tokens,passes,tokens_per_pass
+stock,chat,2400,1172,2.047782
+stock,prose,2400,1294,1.854714
+stock,other,2467,1283,1.922837
+stock,all,7267,3749,1.938384
+control,chat,2400,1175,2.042553
+control,prose,2400,1296,1.851852
+control,other,2467,1286,1.918351
+control,all,7267,3757,1.934256
+taps,chat,2400,1176,2.040816
+taps,prose,2400,1301,1.844735
+taps,other,2467,1314,1.877473
+taps,all,7267,3791,1.916908

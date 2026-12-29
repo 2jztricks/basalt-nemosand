@@ -1,0 +1,58 @@
+--- a/tools/nemosand/engram.cpp
++++ b/tools/nemosand/engram.cpp
+@@ -150,12 +150,7 @@
+  if(!m)throw std::runtime_error(k);
+  return llama_model_get_vocab(m);
+ }
+-#include <chrono>
+-struct Key {int32_t ids[8];};
+-struct Memo {Key key{};int32_t rows[24]{};bool used=false;};
+ struct Table{
+- std::vector<Memo> memo=std::vector<Memo>(1<<17);
+- long long us=0,total=0,calls=0,hits=0,misses=0,peak=0;
+  nc_engram_state st;
+  const llama_vocab *nano=vocab("NS_NANO"), *ds=vocab("NEMOSAND_DONOR_GGUF");
+  const uint8_t* data;
+@@ -172,31 +167,21 @@
+   fprintf(stderr,"NS M4 slot0 8-token donor enabled, nano=%d donor=%d\n",llama_vocab_n_tokens(nano),llama_vocab_n_tokens(ds));
+  }
+  void run(float*out,const int32_t*h,const int32_t*t,int64_t p,int off,int n){
+-  auto begin=std::chrono::steady_clock::now();
+   auto at=[&](int64_t k){return k<p?h[k]:t[k-p];};
+   std::vector<int32_t> ids(n*24,-1),buf(512);
+   std::string s;char a[512];
+   for(int i=0;i<n;++i){
+    int64_t k=p+off+i,l=k;
+    while(l>=0&&k-l<8&&!nc_is_nano_control(nano,at(l)))--l;
+-   if(l==k)continue;
+-   Key key{};unsigned hash=2166136261u;
+-   for(int64_t v=l+1;v<=k;v++){key.ids[k-v]=at(v);hash=(hash^unsigned(at(v)))*16777619u;}
+-   auto& m0=memo[hash&(memo.size()-1)];
+-   if(m0.used&&memcmp(&key,&m0.key,sizeof key)==0){
+-    memcpy(ids.data()+i*24,m0.rows,96);++hits;
+-   } else {
+    s.clear();for(++l;l<=k;++l)nc_append_piece(nano,at(l),a,sizeof a,s);
+    nc_strip_leading_utf8_cont(s); if(!nc_complete_utf8_end(s))continue;
+    auto tok=[&](){return llama_tokenize(ds,s.data(),s.size(),buf.data(),buf.size(),false,false);};
+    int m=tok();if(m<0){buf.resize(-m);m=tok();}
+    if(!nc_hash_from_ds_ids(st,0,buf.data(),m,ids.data()+i*24))continue;
+-   m0.key=key;m0.used=true;memcpy(m0.rows,ids.data()+i*24,96);
+-   }
+    for(int j=0;j<24;j++){
+     int r=ids[i*24+j];if(r<0||r>=768022850)throw std::runtime_error("engram bounds");
+     if(tag[r&131071]!=r){
+-     ++misses;size_t b=192+272ull*r;
++     size_t b=192+272ull*r;
+      madvise((void*)(data+(b&~4095ull)),(b&4095)+272,MADV_WILLNEED);
+     }
+    }
+@@ -210,9 +195,6 @@
+    }
+    out+=256;
+   }
+-  auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
+-  us+=elapsed;total+=n;peak=std::max<long long>(peak,elapsed);
+-  if(++calls%256==0){fprintf(stderr,"M4 profile windows=256 rows=%lld gather_us=%lld peak_us=%lld suffix_hits=%lld row_misses=%lld\n",total,us,peak,hits,misses);us=total=peak=hits=misses=0;}
+   static int debug=0;
+   if(debug<5){++debug;fprintf(stderr,"NS donor pos=%ld rows=%d active=%ld last=%d\n",long(p+off),n,long(std::count_if(ids.begin(),ids.end(),[](int r){return r>=0;}))/24,ids.back());}
+  }

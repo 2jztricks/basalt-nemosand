@@ -1,0 +1,7 @@
+Workload,Mode,Tokens,t/s,RAM lookups %,Windows,Schedule changes,Moves,Move GB,Copy & table ms,Decode ms,Moves matched,State fingerprints matched
+conv,generate,1200,191.72,16.94,654,37,2304,7.701,16.91,6259.2,,
+conv,single,1200,,14.93,1200,37,2304,7.701,16.91,7534.4,37,37
+prose,generate,1042,202.11,10.4,609,32,1984,6.631,14.55,5155.7,,
+prose,single,1042,,7.81,1042,32,1984,6.631,14.56,6373.2,32,32
+struct,generate,6627,667.57,12.58,466,207,12673,42.357,92.97,9927.0,,
+struct,single,6627,,5.83,6627,207,12673,42.357,92.84,41322.1,207,207

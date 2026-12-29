@@ -1,0 +1,25 @@
+round,variant,task,verify_factor,observed_outputs_per_pass,measured_verify_ms,other_ms,modeled_total_ms,modeled_tps_same_outputs,needed_outputs_at_800
+78,reference,sample-conv,1,1.9715,6.39764,0.82783,7.22547,272.86,5.7804
+78,reference,sample-conv,1.25,1.9715,6.39764,0.82783,5.94594,331.57,4.7568
+78,reference,sample-conv,1.5,1.9715,6.39764,0.82783,5.09292,387.11,4.0743
+78,reference,sample-conv,2,1.9715,6.39764,0.82783,4.02665,489.62,3.2213
+78,reference,sample-conv,2.5,1.9715,6.39764,0.82783,3.38688,582.11,2.7095
+78,reference,sample-conv,3,1.9715,6.39764,0.82783,2.96037,665.97,2.3683
+78,reference,sample-prose,1,1.8041,5.87099,0.77834,6.64934,271.31,5.3195
+78,reference,sample-prose,1.25,1.8041,5.87099,0.77834,5.47514,329.5,4.3801
+78,reference,sample-prose,1.5,1.8041,5.87099,0.77834,4.69234,384.47,3.7539
+78,reference,sample-prose,2,1.8041,5.87099,0.77834,3.71384,485.77,2.9711
+78,reference,sample-prose,2.5,1.8041,5.87099,0.77834,3.12674,576.98,2.5014
+78,reference,sample-prose,3,1.8041,5.87099,0.77834,2.73534,659.54,2.1883
+78,gate overlap,sample-conv,1,1.9715,6.42421,0.83609,7.2603,271.55,5.8082
+78,gate overlap,sample-conv,1.25,1.9715,6.42421,0.83609,5.97545,329.94,4.7804
+78,gate overlap,sample-conv,1.5,1.9715,6.42421,0.83609,5.11889,385.15,4.0951
+78,gate overlap,sample-conv,2,1.9715,6.42421,0.83609,4.04819,487.01,3.2386
+78,gate overlap,sample-conv,2.5,1.9715,6.42421,0.83609,3.40577,578.88,2.7246
+78,gate overlap,sample-conv,3,1.9715,6.42421,0.83609,2.97749,662.14,2.382
+78,gate overlap,sample-prose,1,1.8041,5.87502,0.77792,6.65294,271.17,5.3224
+78,gate overlap,sample-prose,1.25,1.8041,5.87502,0.77792,5.47794,329.33,4.3824
+78,gate overlap,sample-prose,1.5,1.8041,5.87502,0.77792,4.6946,384.28,3.7557
+78,gate overlap,sample-prose,2,1.8041,5.87502,0.77792,3.71543,485.56,2.9723
+78,gate overlap,sample-prose,2.5,1.8041,5.87502,0.77792,3.12793,576.76,2.5023
+78,gate overlap,sample-prose,3,1.8041,5.87502,0.77792,2.73626,659.32,2.189

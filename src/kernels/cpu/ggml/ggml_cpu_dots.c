@@ -153,6 +153,42 @@ static void quantize_row_q8_0(const float * GGML_RESTRICT x, void * GGML_RESTRIC
         // Quantize these floats
         const float d = maxScalar / 127.f;
         y[i].d = GGML_CPU_FP32_TO_FP16(d);
+#ifdef BASALT_NEMOSAND_M4
+        const __m256 denom = _mm256_set1_ps(maxScalar == 0.f ? 1.f : d);
+        // Divide like q8_1_quant. Explicit half-away rounding, including negative ties.
+        {
+            const __m256 z = _mm256_div_ps(v0, denom);
+            const __m256 a = _mm256_andnot_ps(signBit, z);
+            const __m256 f = _mm256_floor_ps(a);
+            const __m256 up = _mm256_cmp_ps(_mm256_sub_ps(a,f), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
+            const __m256 mag = _mm256_add_ps(f, _mm256_and_ps(up,_mm256_set1_ps(1.f)));
+            v0 = _mm256_or_ps(_mm256_and_ps(z,signBit),mag);
+        }
+        {
+            const __m256 z = _mm256_div_ps(v1, denom);
+            const __m256 a = _mm256_andnot_ps(signBit, z);
+            const __m256 f = _mm256_floor_ps(a);
+            const __m256 up = _mm256_cmp_ps(_mm256_sub_ps(a,f), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
+            const __m256 mag = _mm256_add_ps(f, _mm256_and_ps(up,_mm256_set1_ps(1.f)));
+            v1 = _mm256_or_ps(_mm256_and_ps(z,signBit),mag);
+        }
+        {
+            const __m256 z = _mm256_div_ps(v2, denom);
+            const __m256 a = _mm256_andnot_ps(signBit, z);
+            const __m256 f = _mm256_floor_ps(a);
+            const __m256 up = _mm256_cmp_ps(_mm256_sub_ps(a,f), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
+            const __m256 mag = _mm256_add_ps(f, _mm256_and_ps(up,_mm256_set1_ps(1.f)));
+            v2 = _mm256_or_ps(_mm256_and_ps(z,signBit),mag);
+        }
+        {
+            const __m256 z = _mm256_div_ps(v3, denom);
+            const __m256 a = _mm256_andnot_ps(signBit, z);
+            const __m256 f = _mm256_floor_ps(a);
+            const __m256 up = _mm256_cmp_ps(_mm256_sub_ps(a,f), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
+            const __m256 mag = _mm256_add_ps(f, _mm256_and_ps(up,_mm256_set1_ps(1.f)));
+            v3 = _mm256_or_ps(_mm256_and_ps(z,signBit),mag);
+        }
+#else
         const float id = ( maxScalar != 0.0f ) ? 127.f / maxScalar : 0.0f;
         const __m256 mul = _mm256_set1_ps( id );
 
@@ -168,6 +204,7 @@ static void quantize_row_q8_0(const float * GGML_RESTRICT x, void * GGML_RESTRIC
         v2 = _mm256_round_ps( v2, _MM_ROUND_NEAREST );
         v3 = _mm256_round_ps( v3, _MM_ROUND_NEAREST );
 
+#endif  // BASALT_NEMOSAND_M4
         // Convert floats to integers
         __m256i i0 = _mm256_cvtps_epi32( v0 );
         __m256i i1 = _mm256_cvtps_epi32( v1 );

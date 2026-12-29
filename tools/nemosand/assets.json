@@ -1,0 +1,58 @@
+{
+  "pack": {
+    "file": "Mistral-5-Nano-95B-A7B-Unbound-MXFP4.basalt",
+    "url": "https://huggingface.co/nokeepai/Mistral-5-Nano-95B-A7B-Unbound-Basalt/resolve/205b87026f4dbcc709562457e70bdfcd238da25b/Mistral-5-Nano-95B-A7B-Unbound-MXFP4.basalt",
+    "sha256": "439e5fc2bff5d2693541f1230dd67b5cc5c9cb13f92c98873260efa999589e24",
+    "size": 59214119828
+  },
+  "donor": {
+    "file": "DeepSeek-V4.1-Flash-1214-engram-Q8_0.gguf_file",
+    "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/resolve/d84dcdef7b153330554f89c54070152486b12b8f/engram/DeepSeek-V4.1-Flash-1214-engram-Q8_0.gguf_file",
+    "sha256": "680e0703d38e42d4f9c5eba5fc73b2e49e0789105a59a2b7357c900913c36e24",
+    "size": 208902215392
+  },
+  "header": {
+    "file": "DeepSeek-V4.1-Flash-1214-Q8_0-00001-of-00009.gguf",
+    "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/resolve/d84dcdef7b153330554f89c54070152486b12b8f/Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00001-of-00009.gguf",
+    "sha256": "e2fde950acb6b31e84794cb4430c167704cd87d0205842b1820b52ac3e6026db",
+    "size": 5782086
+  },
+  "unbound1": {
+    "file": "Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+    "url": "https://huggingface.co/nokeepai/Mistral-5-Nano-95B-A7B-Unbound-GGUF/resolve/f23aa18d9708b8ab9791a55f23ca4ab9021d2098/MXFP4_MOE/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00001-of-00002.gguf",
+    "sha256": "243ee5564984fe8f8b66a6fa79baf5f209e72517885edc33f77e031a6e1c9772",
+    "size": 44928393152
+  },
+  "unbound2": {
+    "file": "Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00002-of-00002.gguf",
+    "url": "https://huggingface.co/nokeepai/Mistral-5-Nano-95B-A7B-Unbound-GGUF/resolve/f23aa18d9708b8ab9791a55f23ca4ab9021d2098/MXFP4_MOE/Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-00002-of-00002.gguf",
+    "sha256": "a96f671058ef1a6462d437e53af79ae533b533c56951ad5770ca4b5972a9ce5f",
+    "size": 8454246304
+  },
+  "adapter": {
+    "file": "nemosand-m4-sparse-adapter-v0.1.0.tar.gz",
+    "url": "https://github.com/RNA4219/NemoSand/releases/download/v0.1.0/nemosand-m4-sparse-adapter-v0.1.0.tar.gz",
+    "sha256": "db99b7a94f09687c2f3c0e9f8da56fc1c5d070f1219690b7249ee62328998ff5",
+    "size": 139643490
+  },
+  "gate": {
+    "file": "nemosand-m4-sparse-adapter-v0.1.0/adapter_m4mx_slot0_gate_f32.bin",
+    "sha256": "252efb6bab6d9c5584947554273cb758349e81179663a9cc716d46565e539373",
+    "size": 36864
+  },
+  "projection": {
+    "file": "nemosand-m4-sparse-adapter-v0.1.0/adapter_m4mx_slot0_kv_f16.bin",
+    "sha256": "eefeca349abb36c19394a374776b27cde711e9eba0557233b5c97005d019bc11",
+    "size": 150994944
+  },
+  "map": {
+    "file": "nemosand-m4-sparse-adapter-v0.1.0/ds41_token_map.bin",
+    "sha256": "26b9be2936d236a124ba318a998c417bc7032e3e92a3107fe98deee49f1dc496",
+    "size": 1034240
+  },
+  "metadata": {
+    "file": "nemosand-m4-sparse-adapter-v0.1.0/ds41_engram_meta.json",
+    "sha256": "e1e6bcb4df8ceceb91015bde0719b32a43dc319a288e31494407bc9224200529",
+    "size": 5078
+  }
+}

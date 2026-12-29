@@ -1,0 +1,353 @@
+diff --git a/src/models/mistral5/kernels/streams.cu b/src/models/mistral5/kernels/streams.cu
+index fac25ae..5a39374 100644
+--- a/src/models/mistral5/kernels/streams.cu
++++ b/src/models/mistral5/kernels/streams.cu
+@@ -621,6 +621,45 @@ void ns_stage(const std::vector<int32_t>& history,const int32_t*t,int64_t p,int
+  if(!bridge)bridge=new Bridge;
+  auto& a=*bridge;a.live=false;a.h=history.data();a.t=t;a.off=off;a.count=n;a.p=p;a.copy(0,st);
+ }
++// Every session of this model uses the same stream. Stage outside graph
++// capture, including on replays. Gather each segment against its own prefix.
++// No pointer to a session's history survives this synchronous gather.
++void ns_batch_stage(const std::vector<int32_t>* const* history, const int32_t* tokens,
++                    const int64_t* pos, const int* counts, int sessions, int rows, cudaStream_t st) {
++    using namespace nsm4;
++    if (!tokens || sessions < 1 || sessions > 4 || rows < 1 || rows > C)
++        throw std::runtime_error("M4 batch geometry");
++    int total = 0;
++    for (int i = 0; i < sessions; ++i) {
++        if (!history[i] || pos[i] < 0 || size_t(pos[i]) > history[i]->size() ||
++            counts[i] < 1 || counts[i] > rows - total)
++            throw std::runtime_error("M4 invalid segment history");
++        total += counts[i];
++    }
++    if (total != rows) throw std::runtime_error("M4 incomplete batch");
++    if (!bridge) bridge = new Bridge;
++    auto& a = *bridge;
++    if (a.live) throw std::runtime_error("M4 batch overlaps an unfinished window");
++    a.pre.reset();
++    a.armed = false;
++    a.count = rows;
++    const int k = a.ring;
++    a.ring = (k + 1) % 3;
++    ck(cudaEventSynchronize(a.done[k]));
++    int first = 0;
++    for (int i = 0; i < sessions; ++i) {
++        a.gather(a.host[k] + size_t(first) * N, history[i]->data(),
++                 tokens + first, pos[i], 0, counts[i]);
++        first += counts[i];
++    }
++    ck(cudaMemcpyAsync(a.dev, a.host[k], size_t(rows) * N * sizeof(float), cudaMemcpyHostToDevice, st));
++    ck(cudaEventRecord(a.done[k], st));
++    static unsigned seen = 0;
++    if (!(seen & (1u << sessions))) {
++        seen |= 1u << sessions;
++        std::fprintf(stderr, "M4 independent histories sessions=%d rows=%d\n", sessions, rows);
++    }
++}
+ void ns_decode_stage(const std::vector<int32_t>& history,const int32_t* tokens,int64_t p,int n,cudaStream_t st){
+  using namespace nsm4;
+  if(!bridge || !bridge->overlap || n>4){ns_stage(history,tokens,p,0,n,st);return;}
+diff --git a/src/models/mistral5/model.cpp b/src/models/mistral5/model.cpp
+index e024c25..0252f5b 100644
+--- a/src/models/mistral5/model.cpp
++++ b/src/models/mistral5/model.cpp
+@@ -118,6 +118,15 @@ Sizing size_start(const Geometry& g, KvFmt kv, bool mtp, int drafts, int64_t con
+     const bool peer_auto = req.gpus.mode == program::GpuMode::Peer && automatic_placement(req);
+     if (context > kDefaultContext && z.slots == 1 && (automatic_copies(req) || (peer_auto && vmm_lazy_ok(req))))
+         z.lendable = vram_row * (uint64_t) (context - kDefaultContext);
++#ifdef BASALT_NEMOSAND_M4
++    // Keep a default-sized prefix per slot. With VMM the rest of the
++    // shared pool can hold evictable expert copies until a session grows.
++    // The full pool and non-evictable homes keep their original budgets.
++    const int64_t reserve = kDefaultContext * z.slots;
++    if (peer_auto && z.slots >= 2 && z.slots <= 4 && req.gpus.cards.size() == 2 &&
++        context > reserve && !kv_host_vmm && vmm_lazy_ok(req))
++        z.lendable = vram_row * (uint64_t) (context - reserve);
++#endif
+     const uint64_t state = slot_bytes(g, mtp, z.verify_rows);
+     const uint64_t state_slack = kv_host_vmm ? (uint64_t) z.slots * (4ull << 20) : 0;
+     const uint64_t all_states = (uint64_t) z.slots * state + state_slack;
+@@ -740,7 +749,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
+     s.sparse_down = true;
+     // The final layer is the drafter. Its weights keep the pack layout.
+ #ifdef BASALT_NEMOSAND_M4
+-    if (slots_ == 1 && mtp_ && req.gpus.cards.size() <= 2 && g.n_moe == 28 && layers == g.n_moe + 1 &&
++    if (slots_ >= 1 && slots_ <= 4 && mtp_ && req.gpus.cards.size() <= 2 && g.n_moe == 28 && layers == g.n_moe + 1 &&
+ #else
+     if (slots_ == 1 && mtp_ && req.gpus.cards.size() <= 1 && g.n_moe == 28 && layers == g.n_moe + 1 &&
+ #endif  // BASALT_NEMOSAND_M4
+@@ -763,7 +772,13 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
+ }
+
+ bool Mistral5Model::pack_paired_downs(int rank, std::string& err) {
+-    if (slots_ > 1) return true;   // batch windows can exceed 32 rows; keep paired layout for solo windows
++    // The asymmetric FFN shards use the paired down layout. A four-slot
++    // service with four draft tokens has at most 4 * (4 + 1) rows.
++#ifdef BASALT_NEMOSAND_M4
++    if (slots_ > 1 && (tp2_ || slots_ > 4 || window_rows() > 32 || !std::getenv("NS_BRANCH"))) return true;
++#else
++    if (slots_ > 1) return true;
++#endif
+     namespace mx = basalt::prefill::mxfp8;
+ #ifdef BASALT_NEMOSAND_M4
+     const bool pack_gdp=!tp2_ && rank==0 && std::getenv("NS_DENSE") && std::atoi(std::getenv("NS_DENSE"))==1;
+diff --git a/src/models/mistral5/session_batch.cpp b/src/models/mistral5/session_batch.cpp
+index 1d7a8d6..d378359 100644
+--- a/src/models/mistral5/session_batch.cpp
++++ b/src/models/mistral5/session_batch.cpp
+@@ -18,6 +18,10 @@ namespace bk = basalt::kernels;
+
+ namespace basalt::models::mistral5 {
+
++#ifdef BASALT_NEMOSAND_M4
++void ns_batch_stage(const std::vector<int32_t>* const*, const int32_t*, const int64_t*, const int*, int, int, cudaStream_t);
++#endif
++
+ model::BatchShared& Session::batch_shared() { return m_.batch().shared; }
+
+ // The session's last window settled and its prompt's room back, as a window of its own starts.
+@@ -53,6 +57,33 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
+         err = "a batch window of " + std::to_string(v.w.rows) + " rows (at most " + std::to_string(b.w.R) + ")";
+         return false;
+     }
++#ifdef BASALT_NEMOSAND_M4
++    if (v.n < 1 || v.n > 4 || v.w.tokens.size() != size_t(v.w.rows)) {
++        err = "M4 batch has invalid dimensions";
++        return false;
++    }
++    const std::vector<int32_t>* history[4]{};
++    int64_t start[4]{};
++    int count[4]{};
++    int expected = 0;
++    for (int i = 0; i < v.n; ++i) {
++        const auto& segment = v.w.segs[size_t(i)];
++        if (segment.row0 != expected) {
++            err = "M4 batch rows must be consecutive";
++            return false;
++        }
++        history[i] = &static_cast<Session*>(v.ss[i])->hist_;
++        start[i] = segment.pos0;
++        count[i] = segment.rows;
++        expected += segment.rows;
++    }
++    try {
++        ns_batch_stage(history, v.w.tokens.data(), start, count, v.n, v.w.rows, stream_);
++    } catch (const std::exception& e) {
++        err = e.what();
++        return false;
++    }
++#endif
+     if (!m_.experts()->begin_window(stream_, err) || !m_.experts()->launch_peers(v.w.rows, err)) return false;
+     segs_.clear();
+     any_head_ = false;
+@@ -106,11 +137,7 @@ void Session::stage_row_kv(int slot, bool mtp) {
+ }
+
+ // On the leader: every row through the blocks (launches only), each segment's state its own session's.
+-#ifdef BASALT_NEMOSAND_M4
+-bool Session::batch_forward(const model::BatchView& v, std::string& err) { err="M4 single session only";return false;
+-#else
+ bool Session::batch_forward(const model::BatchView& v, std::string& err) {
+-#endif  // BASALT_NEMOSAND_M4
+     Work& w = m_.batch().w;
+     try {
+         const bk::PdlScope pdl(true, true);   // the window's kernels launch in the shadow of the ones before them
+diff --git a/src/models/mistral5/session_forward.cpp b/src/models/mistral5/session_forward.cpp
+index 948f192..4f36346 100644
+--- a/src/models/mistral5/session_forward.cpp
++++ b/src/models/mistral5/session_forward.cpp
+@@ -29,7 +29,7 @@ struct Trace {
+   }
+  }
+ };
+-void add(int phase,long long pos,int w){static thread_local Trace tr;tr.add(phase,pos,w);}
++void add(int, long long, int) {}  // Keep the offline profiler out of live inference.
+ }
+
+ #ifdef BASALT_NEMOSAND_M4
+@@ -167,12 +167,15 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
+     TierExperts* ex = m_.experts();
+     if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) return false;
+ #ifdef BASALT_NEMOSAND_M4
+-    if (embeds) {err="M4 text only";return false;}
++    if (bool(embeds) != image_embeddings_ || bool(tokens) == image_embeddings_) {
++        err="M4 picture window input mismatch";
++        return false;
++    }
+     // Stage normal inputs first so the side job cannot outlive a failure in stage().
+ #endif
+     stage(w_, tokens, rows, pos0);
+ #ifdef BASALT_NEMOSAND_M4
+-    ns_decode_stage(hist_,tokens,pos0,rows,stream_);
++    if (!image_embeddings_) ns_decode_stage(hist_,tokens,pos0,rows,stream_);
+ #endif  // BASALT_NEMOSAND_M4
+     if(asym::stripe && asym::stripe->trace_on())asym::stripe->begin(rows,stream_);
+     nsclock::add(1,pos0,rows);
+@@ -243,7 +246,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
+     ex->end_window(rows, stream_);
+     nsclock::add(3,pos0,rows);
+ #ifdef BASALT_NEMOSAND_M4
+-    try{ns_decode_fence(stream_);}
++    try{if (!image_embeddings_) ns_decode_fence(stream_);}
+     catch(const std::exception& e){err=e.what();return false;}
+ #endif
+     if(ok && prep.mode==2 && !prep.check(stream_)) {err="R10 preparation differs";return false;}
+@@ -330,7 +333,7 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
+     const float* remote=nullptr;
+     int remote_n=0;
+     const bool fold_ok=cc==16896 && s.heads==24 && s.n==3 && s.conv==4 && P==18432 &&
+-                       !m_.tp2() && m_.slots()==1 && !m_.adapters() && !touched(w,At::Q) &&
++                       !batch && !m_.tp2() && m_.slots()<=4 && !m_.adapters() && !touched(w,At::Q) &&
+                        !touched(w,At::K) && !touched(w,At::V) && !touched(w,At::Gate);
+     float* ab = window && !batch ? rec_ab_ + (size_t) b.state * stride * abw : w.ab;
+     const int64_t lab = window ? abw : abw + (int64_t) s.heads * s.rec_n();   // a prompt slice's rows keep their inner products after the decays
+@@ -495,7 +498,7 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
+                    int64_t keys, float* out, bool xq, int state, int64_t prompt_end) {
+     static const bool fast=[](){auto p=std::getenv("NS_STAGE");return p && std::atoi(p)>0;}();
+     const bool direct=fast && keys>0 && keys<=g_.top_k && rows>=1 && rows<=4 &&
+-        !w.prompt_rows(rows) && segs_.empty() && !m_.tp2() && m_.slots()==1 && !m_.adapters();
++        !w.prompt_rows(rows) && segs_.empty() && !m_.tp2() && m_.slots()<=4 && !m_.adapters();
+     if(direct){
+         static thread_local unsigned seen=0;
+         unsigned bit=state<0?1:2;
+@@ -943,7 +946,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
+         const BlockWeights& b = blocks[bi];
+         if (m_.adapters()) layer_ = b.b.mixer;
+ #ifdef BASALT_NEMOSAND_M4
+-        if (b.b.mixer==1 && b.b.kind!=Kind::Mlp) {
++        if (!image_embeddings_ && b.b.mixer==1 && b.b.kind!=Kind::Mlp) {
+             if(join_pending_) { cudaStreamWaitEvent(stream_,join_ev_,0);join_pending_=false; }
+             if(pend.write) step({}, {}, 0);
+             ns_apply(w.streams,rows,E,eps,stream_);
+@@ -967,7 +970,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
+             const char *p=std::getenv("NS_EARLY_RMS");
+             return p?std::atoi(p):0;
+         }();
+-        const bool eligible = fork && window && only_block<0 && !w.prompt && b.b.kind==Kind::Gdp &&
++        const bool eligible = segs_.empty() && fork && window && only_block<0 && !w.prompt && b.b.kind==Kind::Gdp &&
+             b.moe.layer>=0 && rows>=1 && rows<=4 && E==3072 && g_.n_latent==768 && g_.n_used==10 &&
+             mk_mode()==2 && !overlap && !m_.adapters() && w.latn!=w.lat && w.latn!=w.xf &&
+             w.latn!=w.upd && m_.experts()->off_card() && b.moe.lat_up.w && b.moe.lat_up.rows==E &&
+@@ -1026,7 +1029,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
+                 // start early, so the whole routed branch runs beside the mixer instead of delaying it.
+                 static const bool joint=[](){auto p=std::getenv("NS_STAGE");return p && std::atoi(p)==1;}();
+                 if(joint && route_first && b.b.kind==Kind::Sdsa && window && xq && !w.prompt &&
+-                   !ns_projection() && !m_.tp2() && m_.slots()==1 && !m_.adapters() && segs_.empty() &&
++                   !ns_projection() && !m_.tp2() && m_.slots()<=4 && !m_.adapters() && segs_.empty() &&
+                    b.sdsa.qkv.K==3072 && b.sdsa.qkv.rows==4608 && !b.sdsa.qkv.paired && rows>=1 && rows<=4){
+                     join.weight=b.sdsa.qkv.w;
+                     asym::join_qkv=&join;
+diff --git a/src/models/mistral5/session_internal.hpp b/src/models/mistral5/session_internal.hpp
+index 40bddba..299cab8 100644
+--- a/src/models/mistral5/session_internal.hpp
++++ b/src/models/mistral5/session_internal.hpp
+@@ -512,6 +512,9 @@ private:
+     float* lp_ = nullptr;
+     float* tap_ = nullptr;                   // [w_.R][E] the last window's rows' final normed states
+     float* h_last_ = nullptr;                // [E] the previous state, immediately before tap_
++#ifdef BASALT_NEMOSAND_M4
++    bool image_embeddings_ = false;
++#endif
+     int64_t win_pos_ = 0;                    // the last window's first position and rows (0 rows: settled)
+     int win_rows_ = 0;
+     bool win_inplace_ = false;   // the window's one row updated the kept states in place: settle has nothing to copy
+diff --git a/src/models/mistral5/session_prompt.cpp b/src/models/mistral5/session_prompt.cpp
+index 7581599..3a0dc25 100644
+--- a/src/models/mistral5/session_prompt.cpp
++++ b/src/models/mistral5/session_prompt.cpp
+@@ -42,6 +42,20 @@ void CUDART_CB report_live(void* arg) {
+ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, bool& windows, std::string& err,
+                            const model::PrefillCallbacks& callbacks, int base) {
+     const int E = g_.n_embd;
++#ifdef BASALT_NEMOSAND_M4
++    // Native vision passes encoder embeddings, never token IDs. Keep this
++    // session-local so every return (including a cancelled pass) restores text.
++    if ((embeds != nullptr) == (tokens != nullptr)) {
++        err = "M4 picture and text inputs must be separate";
++        return false;
++    }
++    struct ImageScope {
++        bool& active;
++        bool saved;
++        ~ImageScope() { active = saved; }
++    } scope{image_embeddings_, image_embeddings_};
++    image_embeddings_ = embeds != nullptr;
++#endif
+     const bool tail = rows <= chunk_from();
+     if (!windows && !tail && !prompt_->begin(stream_, rows, windows, err)) return false;
+     if (windows || tail) {
+@@ -95,7 +109,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
+         if (S == 1) {
+             prompt_->set_kv_chunk(pos0 + rows);
+ #ifdef BASALT_NEMOSAND_M4
+-            ns_stage(hist_,tokens,pos0,0,rows,stream_);
++            if (!image_embeddings_) ns_stage(hist_,tokens,pos0,0,rows,stream_);
+ #endif  // BASALT_NEMOSAND_M4
+             body(w, rows, 0, keys_of(pos0 + rows - 1), false, -1, 0, pos0 + rows, progress);
+         }
+@@ -118,7 +132,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
+                 prompt_->set_kv_chunk(at(s) + n_of(s));
+ #ifdef BASALT_NEMOSAND_M4
+                 const auto& blk=m_.blocks()[bi].b;
+-                if(blk.mixer==1 && blk.kind!=Kind::Mlp) ns_stage(hist_,tokens,pos0,s*R,n_of(s),stream_);
++                if(!image_embeddings_ && blk.mixer==1 && blk.kind!=Kind::Mlp) ns_stage(hist_,tokens,pos0,s*R,n_of(s),stream_);
+ #endif  // BASALT_NEMOSAND_M4
+                 body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi, 0, at(s) + n_of(s));
+             }
+diff --git a/src/models/mistral5/stripe.hpp b/src/models/mistral5/stripe.hpp
+index a72160b..9cfc496 100644
+--- a/src/models/mistral5/stripe.hpp
++++ b/src/models/mistral5/stripe.hpp
+@@ -1,5 +1,6 @@
+ #include <cstring>
+-// Experimental same-layer GDP split. One process, one native session, one target window at a time.
++#include <unordered_set>
++// Experimental same-layer GDP split. One shared model stream, one target window at a time.
+ // The existing tier still handles expert routing. The second card also computes independent output rows.
+ #include "basalt/core/on_device.hpp"
+ #include "basalt/core/peer_experts.hpp"
+@@ -91,8 +92,8 @@ public:
+         if(joined)cudaEventDestroy(joined);
+     }
+     void prepare(Mistral5Model& m,int mode,int nfar) {
+-        if(m.tp2() || m.slots()!=1 || m.adapters() || !m.tier() || m.tier()->peers().size()!=1)
+-            throw std::runtime_error("NS_ASYM requires one session and two cards");
++        if(m.tp2() || m.slots()<1 || m.slots()>4 || m.adapters() || !m.tier() || m.tier()->peers().size()!=1)
++            throw std::runtime_error("NS_ASYM requires one to four sessions and two cards");
+         if(mode<1||mode>3||nfar<1536||nfar>6144||nfar%128)throw std::runtime_error("NS_ASYM shape");
+         primary=m.device();
+         helper=m.tier()->peer()->device();
+@@ -450,18 +451,28 @@ public:
+     }
+ };
+ inline std::unique_ptr<Stripe> stripe;
+-inline const void* owner=nullptr;
++inline const Mistral5Model* owner=nullptr;
++inline std::unordered_set<const void*> participants;
+ inline void release(const void* who){
+-    if(who==owner){stripe.reset();owner=nullptr;}
++    if (participants.erase(who) && participants.empty()) {
++        stripe.reset();
++        owner=nullptr;
++    }
+ }
+ inline void prepare(Mistral5Model& m,const void* who) {
+     const char* cfg=std::getenv("NS_ASYM");
+     if(!cfg || !std::atoi(cfg))return;
+-    if(stripe) throw std::runtime_error("NS_ASYM single session only");
++    if (stripe) {
++        if (owner != &m || participants.size() >= 4)
++            throw std::runtime_error("NS_ASYM supports one model and four sessions");
++        participants.insert(who);
++        return;
++    }
+     auto temp=std::make_unique<Stripe>();
+     temp->prepare(m,std::atoi(cfg),std::atoi(std::getenv("NS_ASYM_ROWS")?std::getenv("NS_ASYM_ROWS"):"4608"));
+     stripe=std::move(temp);
+-    owner=who;
++    owner=&m;
++    participants.insert(who);
+ }
+ }
+ }

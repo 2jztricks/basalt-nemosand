@@ -1,0 +1,15 @@
+Task,Width,Original ms,Original supplied rows/s,Original outputs needed,Original constant acceptance needed,Extended ms,Extended supplied rows/s,Extended outputs needed,Extended constant acceptance needed,Relative change in supplied rows/s (%)
+conv,4,7.3173,546.65,5.854,Too slow,7.3152,546.81,5.852,Too slow,0.03
+conv,5,8.3866,596.19,6.709,Too slow,8.0059,624.54,6.405,Too slow,4.76
+conv,6,9.1196,657.92,7.296,Too slow,8.7124,688.67,6.97,Too slow,4.67
+conv,7,12.072,579.86,9.658,Too slow,11.6076,603.05,9.286,Too slow,4.0
+conv,8,10.2976,776.88,8.238,Too slow,9.7623,819.48,7.81,99.311%,5.48
+conv,16,17.7537,901.22,14.203,98.387%,17.7627,900.76,14.21,98.394%,-0.05
+conv,32,41.2428,775.89,32.994,Too slow,41.1372,777.88,32.91,Too slow,0.26
+prose,4,7.002,571.27,5.602,Too slow,6.991,572.17,5.593,Too slow,0.16
+prose,5,7.916,631.63,6.333,Too slow,7.5972,658.14,6.078,Too slow,4.2
+prose,6,8.4396,710.93,6.752,Too slow,8.0681,743.67,6.454,Too slow,4.6
+prose,7,10.1255,691.32,8.1,Too slow,9.6942,722.08,7.755,Too slow,4.45
+prose,8,9.5352,839.0,7.628,98.635%,9.0334,885.6,7.227,97.073%,5.55
+prose,16,14.8389,1078.25,11.871,95.856%,14.8357,1078.48,11.869,95.853%,0.02
+prose,32,34.6527,923.45,27.722,99.054%,34.6707,922.97,27.737,99.057%,-0.05

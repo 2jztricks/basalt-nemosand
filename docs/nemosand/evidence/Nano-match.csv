@@ -1,0 +1,51 @@
+Test build,Stream,Width,Pass,Changed picks vs first width 32,Changed picks vs width one,Changed picks vs original same pass,Verifier rows/s all windows,Mean ms/window
+Reference,conv,32,first,0,34,0,726.9,44.021
+Reference,prose,32,first,0,21,0,905.3,35.346
+Reference,conv,4,first,27,34,0,475.5,8.412
+Reference,prose,4,first,22,22,0,509.0,7.859
+Reference,conv,16,first,28,30,0,767.1,20.858
+Reference,prose,16,first,16,24,0,859.9,18.607
+Reference,conv,1,first,34,0,0,167.4,5.975
+Reference,prose,1,first,21,0,0,169.3,5.906
+Reference,conv,32,repeat,31,35,0,840.3,38.084
+Reference,prose,32,repeat,15,20,0,1020.7,31.35
+Q8 rounding,conv,32,first,0,27,27,734.8,43.549
+Q8 rounding,prose,32,first,0,19,16,908.8,35.211
+Q8 rounding,conv,4,first,30,26,29,471.9,8.476
+Q8 rounding,prose,4,first,18,18,18,506.7,7.894
+Q8 rounding,conv,16,first,32,30,31,767.1,20.858
+Q8 rounding,prose,16,first,20,19,22,873.8,18.31
+Q8 rounding,conv,1,first,27,0,28,166.9,5.992
+Q8 rounding,prose,1,first,19,0,21,168.5,5.934
+Q8 rounding,conv,32,repeat,34,31,28,846.6,37.796
+Q8 rounding,prose,32,repeat,17,16,17,1034.4,30.936
+Q8 and up projection,conv,32,first,0,27,25,720.9,44.391
+Q8 and up projection,prose,32,first,0,14,15,880.9,36.327
+Q8 and up projection,conv,4,first,25,29,27,474.2,8.436
+Q8 and up projection,prose,4,first,25,23,22,508.4,7.868
+Q8 and up projection,conv,16,first,29,39,33,765.2,20.91
+Q8 and up projection,prose,16,first,13,11,21,870.2,18.386
+Q8 and up projection,conv,1,first,27,0,28,167.5,5.969
+Q8 and up projection,prose,1,first,14,0,20,169.1,5.912
+Q8 and up projection,conv,32,repeat,27,29,30,842.7,37.974
+Q8 and up projection,prose,32,repeat,20,24,16,1024.4,31.239
+Q8 and both projections,conv,32,first,0,30,27,715.9,44.701
+Q8 and both projections,prose,32,first,0,18,10,867.8,36.873
+Q8 and both projections,conv,4,first,33,29,37,466.7,8.57
+Q8 and both projections,prose,4,first,19,20,18,502.0,7.968
+Q8 and both projections,conv,16,first,30,31,28,755.1,21.19
+Q8 and both projections,prose,16,first,15,16,17,859.8,18.61
+Q8 and both projections,conv,1,first,30,0,35,166.3,6.013
+Q8 and both projections,prose,1,first,18,0,26,168.0,5.951
+Q8 and both projections,conv,32,repeat,35,32,32,827.9,38.65
+Q8 and both projections,prose,32,repeat,16,21,18,1010.8,31.659
+Shared input and activation,conv,32,first,0,0,32,700.1,45.708
+Shared input and activation,prose,32,first,0,0,10,843.0,37.958
+Shared input and activation,conv,4,first,0,0,39,460.9,8.679
+Shared input and activation,prose,4,first,0,0,18,495.6,8.071
+Shared input and activation,conv,16,first,0,0,32,740.9,21.596
+Shared input and activation,prose,16,first,0,0,18,832.9,19.21
+Shared input and activation,conv,1,first,0,0,23,166.0,6.024
+Shared input and activation,prose,1,first,0,0,20,167.7,5.962
+Shared input and activation,conv,32,repeat,0,0,34,808.7,39.571
+Shared input and activation,prose,32,repeat,0,0,17,970.9,32.958

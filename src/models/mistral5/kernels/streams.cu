@@ -292,3 +292,106 @@ void stream_step(float* streams, const float* update, const float* update2, cons
 }
 
 }  // namespace basalt::models::mistral5
+#ifdef BASALT_NEMOSAND_M4
+
+#include <dlfcn.h>
+#include <vector>
+#include <fstream>
+namespace basalt::models::mistral5 {
+namespace nsm4 {
+constexpr int N=6144,D=3072,C=256;
+template<int B> __global__ void project(const half2* wt,const float2* x,float*y,int rows){
+ int lane=threadIdx.x%32,j=(blockIdx.x*blockDim.x+threadIdx.x)/32;
+ int start=blockIdx.y*B;
+ wt+=j*(N/2); x+=start*(N/2);
+ float a[B]={},b[B]={};
+ #pragma unroll 4
+ for(int k=lane;k<N/2;k+=32){
+  float2 w=__half22float2(wt[k]);
+  #pragma unroll
+  for(int m=0;m<B;m++){
+   float2 v=x[k+m*(N/2)];
+   a[m]=fmaf(w.x,v.x,a[m]); b[m]=fmaf(w.y,v.y,b[m]);
+  }
+ }
+ #pragma unroll
+ for(int m=0;m<B;m++){
+  a[m]+=b[m];
+  for(int k=16;k;k/=2)a[m]+=__shfl_down_sync(0xffffffff,a[m],k);
+  if(!lane&&start+m<rows)y[(start+m)*N+j]=a[m];
+ }
+}
+__global__ void gate(float* s,const float* y,const float* g,float eps,float alpha){
+ s+=blockIdx.x*D*3+2*D;y+=blockIdx.x*N;
+ int t=threadIdx.x;
+ __shared__ float sh[3][256];
+ float a=0,b=0,c=0;
+ for(int k=t;k<D;k+=256){float u=s[k],v=y[k];a+=u*u;b+=v*v;c+=u*v*g[k];}
+ sh[0][t]=a;sh[1][t]=b;sh[2][t]=c;
+ for(int k=128;k;k/=2){__syncthreads();if(t<k)for(int z=0;z<3;++z)sh[z][t]+=sh[z][t+k];}
+ __syncthreads();
+ float d=sh[2][0]*rsqrtf(sh[0][0]/D+eps)*rsqrtf(sh[1][0]/D+eps)*rsqrtf(float(D));
+ float l=copysignf(sqrtf(fmaxf(fabsf(d),1e-6f)),d);
+ float f=alpha*fmaxf(0.f,1.f/(1.f+expf(-l))-.05f);
+ for(int k=t;k<D;k+=256)s[k]+=f*y[D+k];
+}
+void ck(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(std::string("NS ")+cudaGetErrorString(e));}
+using Gather=void(*)(float*,const int32_t*,const int32_t*,int64_t,int,int);
+struct Bridge {
+ Gather gather;
+ float *dev,*res,*g,*host[3];
+ half2 *w;
+ cudaEvent_t done[3];
+ const int32_t*h,*t;
+ int off,count,ring=0;
+ int64_t p;
+ float alpha=.80f;
+ Bridge(){
+  auto path=[](const char* k){auto v=getenv(k);if(!v)throw std::runtime_error(k);return v;};
+  auto lib=dlopen(path("NS_LIB"),RTLD_NOW|RTLD_LOCAL);
+  if(!lib)throw std::runtime_error(dlerror());
+  gather=(Gather)dlsym(lib,"ns_gather");if(!gather)throw std::runtime_error("ns_gather");
+  ck(cudaMalloc(&dev,C*N*4));ck(cudaMemset(dev,0,C*N*4));ck(cudaMalloc(&res,C*N*4));
+  for(int k=0;k<3;++k){ck(cudaMallocHost(&host[k],C*N*4));ck(cudaEventCreateWithFlags(&done[k],cudaEventDisableTiming));}
+  auto upload=[&](void** dst,const char* file,size_t start,size_t len){
+    std::vector<char> buf(len);
+    if(!std::ifstream(path(file),std::ios::binary).seekg(start).read(buf.data(),len))throw std::runtime_error(file);
+    ck(cudaMalloc(dst,len));ck(cudaMemcpy(*dst,buf.data(),len,cudaMemcpyHostToDevice));
+  };
+  upload((void**)&w,"NEMOSAND_KV_BIN",N*N*2,N*N*2);
+  upload((void**)&g,"NEMOSAND_GATE_BIN",2*D*4,D*4);
+  if(getenv("NS_ABLATE"))alpha=0;
+  fprintf(stderr,"NS M4 GPU ready alpha=%g\n",alpha);
+ }
+ void copy(int j,cudaStream_t st){
+  int k=ring;ring=(ring+1)%3;int r=std::min(C,count-j);
+  ck(cudaEventSynchronize(done[k]));
+  gather(host[k],h,t,p,off+j,r);
+  ck(cudaMemcpyAsync(dev,host[k],r*N*4,cudaMemcpyHostToDevice,st));
+  ck(cudaEventRecord(done[k],st));
+ }
+};
+Bridge* bridge=nullptr;
+}
+void ns_stage(const std::vector<int32_t>& history,const int32_t*t,int64_t p,int off,int n,cudaStream_t st){
+ using namespace nsm4;
+ if(!t||p<0||size_t(p)>history.size())throw std::runtime_error("NS invalid text history");
+ if(!bridge)bridge=new Bridge;
+ auto& a=*bridge;a.h=history.data();a.t=t;a.off=off;a.count=n;a.p=p;a.copy(0,st);
+}
+void ns_apply(float*s,int n,int width,float eps,cudaStream_t st){
+ using namespace nsm4;
+ if(!bridge||width!=D||n!=bridge->count)throw std::runtime_error("NS wrong shape");
+ auto& a=*bridge;
+ for(int j=0;j<n;j+=C){
+  if(j)a.copy(j,st);
+  int r=std::min(C,n-j);
+  if(r==1) project<1><<<N/4,128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
+  else if(r<=4) project<4><<<N/4,128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
+  else project<8><<<dim3(N/4,(r+7)/8),128,0,st>>>(a.w,(float2*)a.dev,a.res,r);
+  gate<<<r,256,0,st>>>(s+j*D*3,a.res,a.g,eps,a.alpha);
+  ck(cudaGetLastError());
+ }
+}
+}
+#endif  // BASALT_NEMOSAND_M4
