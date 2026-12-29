@@ -7,6 +7,10 @@ This branch reproduces a single-stream text experiment on two unequal Blackwell 
 - [Controlled fixture driver](../../tools/nemosand/README.md), [asset manifest](../../tools/nemosand/assets.json) and [other experiments](../../tools/nemosand/experiments/README.md)
 - [Settings from a single-card configuration tested on two cards](settings.md)
 
+## Four-slot service
+
+The [R112 service profile](../../tools/nemosand/experiments/m4-vision-batch/README.md) adds four shared slots, a 1,048,576-token limit, dynamic vision and disk restore. It includes a two-patch reconstruction from a pinned revision, configuration examples and paired measurements. The [history and prefetch trials](../../tools/nemosand/experiments/history-prefetch/README.md) explain the choice of the earlier R86 engine. The instructions below describe the original single-stream baseline.
+
 ## Scope and provenance
 
 The base is [Basalt 468552bf](https://github.com/jesdga95/basalt/commit/468552bf6a082ac527a7133d749c5702ff7da019). This private copy omits upstream workflow files at the tip of main and retains the release's CUDA 13.0 minimum in CMake. Normal builds leave the experiment off. Only enable it for this specific Linux x86-64, Mistral 5, one-slot setup. No support is claimed for vision, multi-user isolation, tensor parallel execution, other models or production traffic.

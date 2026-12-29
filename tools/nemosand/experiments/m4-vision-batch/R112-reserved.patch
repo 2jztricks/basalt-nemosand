@@ -1,0 +1,18 @@
+--- a/src/models/mistral5/model.cpp
++++ b/src/models/mistral5/model.cpp
+@@ -118,15 +118,6 @@
+     const bool peer_auto = req.gpus.mode == program::GpuMode::Peer && automatic_placement(req);
+     if (context > kDefaultContext && z.slots == 1 && (automatic_copies(req) || (peer_auto && vmm_lazy_ok(req))))
+         z.lendable = vram_row * (uint64_t) (context - kDefaultContext);
+-#ifdef BASALT_NEMOSAND_M4
+-    // Keep a default-sized prefix per slot. With VMM the rest of the
+-    // shared pool can hold evictable expert copies until a session grows.
+-    // The full pool and non-evictable homes keep their original budgets.
+-    const int64_t reserve = kDefaultContext * z.slots;
+-    if (peer_auto && z.slots >= 2 && z.slots <= 4 && req.gpus.cards.size() == 2 &&
+-        context > reserve && !kv_host_vmm && vmm_lazy_ok(req))
+-        z.lendable = vram_row * (uint64_t) (context - reserve);
+-#endif
+     const uint64_t state = slot_bytes(g, mtp, z.verify_rows);
+     const uint64_t state_slack = kv_host_vmm ? (uint64_t) z.slots * (4ull << 20) : 0;
+     const uint64_t all_states = (uint64_t) z.slots * state + state_slack;

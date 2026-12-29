@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "lazy": false,
+    "image-remote-only": true
+  },
+  "models": [
+    {
+      "model": "<ASSETS>/Mistral-5-Nano-95B-A7B-Unbound-MXFP4.basalt",
+      "alias": "nemosand",
+      "gpu": "0,1",
+      "vision": "dynamic",
+      "max-context": 1048576,
+      "kv": "fp8",
+      "spec": 4,
+      "vram-reserve-mib": 512,
+      "ram-reserve-mib": 8192,
+      "pool-workers": 11,
+      "idle-unload": 1800,
+      "reasoning-effort": "low",
+      "temperature": 0,
+      "gpu-mode": "peer",
+      "peer-reserve-mib": 1280,
+      "max-running": 4,
+      "answer-room": 0,
+      "kv-pool": true,
+      "fit-max-tokens": true,
+      "prompt-cache": 6,
+      "checkpoint-pool-mib": 2048,
+      "conversation-cache-mib": 4096,
+      "conversation-cache-slots": 12,
+      "conversation-cache-min-free-mib": 8192,
+      "conversation-cache-min-tokens": 512,
+      "conversation-cache-eviction": "value",
+      "conversation-cache-disk-mib": 32768,
+      "conversation-cache-disk-min-tokens": 512,
+      "conversation-cache-disk-queue-mib": 8192,
+      "conversation-cache-dir": "<PRIVATE_CACHE>/m4-r112"
+    }
+  ]
+}
