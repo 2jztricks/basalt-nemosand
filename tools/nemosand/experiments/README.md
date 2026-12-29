@@ -47,3 +47,7 @@ The measured-width model with tie wins, free drafting and a perfect top-129 sele
 ## Earlier expert merge
 
 [Schedule experiment and verification](early-merge/README.md) covers the two-stream merge, trial order, output checks and remaining verification cost.
+
+## Cooperative grids
+
+[Dual-GPU verification and state replay](cooperative-grid/README.md) compares primary and helper grids against the earlier merge control.
