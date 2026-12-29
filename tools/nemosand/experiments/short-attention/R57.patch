@@ -1,0 +1,68 @@
+--- a/session_mtp.cpp
++++ b/session_mtp.cpp
+@@ -332,11 +332,19 @@
+         bk::rms_norm_rows(ds_.x, mt.moe.norm, 1, E, eps, w.xr, stream_);
+         // the routed experts read the block's input before its mixer: they run on the side stream beside the attention and
+         // the shared expert (as a window's blocks)
++        static const bool parallel=[](){auto p=std::getenv("NS_STAGE");return p && std::atoi(p)==1;}();
++        const bool early=parallel && !m_.adapters() && !m_.tp2() && m_.slots()==1 &&
++             !w.prompt_rows(1) && w.latn!=w.xf && w.latn!=w.xa && w.latn!=w.xln && w.latn!=w.upd;
+         const bool ring = j == 0 && m_.experts()->draft_ram_step0();
+         cudaEventRecord(fork_ev_, stream_);
+         cudaStreamWaitEvent(side_, fork_ev_, 0);
+         std::swap(stream_, side_);
+-        moe_start(w, mt.moe, w.xr, 1, ring);   // wait for RAM experts only on the first draft step
++        moe_start(w, mt.moe, w.xr, 1, ring);
++        if(early){
++            static thread_local bool seen=false;
++            if(!seen){seen=true;std::fprintf(stderr,"NS_DRAFT_SIDE enabled\n");}
++            moe_finish(w, mt.moe, 1, ring, w.routed);
++        }
+         std::swap(stream_, side_);
+         cudaEventRecord(join_ev_, side_);
+         bk::rms_norm_rows(ds_.x, mt.attn_norm, 1, E, eps, w.xa, stream_);
+@@ -344,7 +352,7 @@
+         bk::add_rms_norm(ds_.x, w.upd, nullptr, mt.ffn_norm, 1, E, eps, ds_.res, w.xf, stream_);
+         window_mlp(w, mt.moe.sh_up, mt.moe.sh_down, 1);
+         cudaStreamWaitEvent(stream_, join_ev_, 0);
+-        moe_finish(w, mt.moe, 1, ring, w.routed);
++        if(!early)moe_finish(w, mt.moe, 1, ring, w.routed);
+         bk::add_rms_norm(w.routed, w.upd, ds_.res, mt.norm, 1, E, eps, nullptr, w.hn, stream_);
+         // the draft head through its 2-bit copy: the pick (its token through the draft map), its probability with the
+         // map (as sample_greedy_top_prob leaves it), else its log probability (as row_logprobs)
+--- a/session_forward.cpp
++++ b/session_forward.cpp
+@@ -414,7 +414,7 @@
+     const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows, kwr = s.idx_kw.rows;
+     const int H = keys_only ? 0 : g_.idx_heads;
+ #ifdef BASALT_NEMOSAND_M4
+-    if(ns_projection() && state>=0 && !keys_only && !w.prompt_rows(rows) && segs_.empty() &&
++    if(ns_projection() && state>=0 && !w.prompt_rows(rows) && segs_.empty() &&
+        !m_.tp2() && m_.slots()==1 && !m_.adapters() && rows>=1 && rows<=4 &&
+        E==3072 && ld==4608 && kwr==144 && s.qkv.K==E && !s.qkv.paired){
+         if(!xq)bk::native_quantize_q8_1(x,w.xq,E,rows,stream_);
+@@ -450,7 +450,15 @@
+ // segment's rows read its session's cache (layer `state`) up to its own keys' bound.
+ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
+                    int64_t keys, float* out, bool xq, int state, int64_t prompt_end) {
+-    sdsa_keys(w, s, c, x, rows, pos, false, xq, state);
++    static const bool fast=[](){auto p=std::getenv("NS_STAGE");return p && std::atoi(p)>0;}();
++    const bool direct=fast && keys>0 && keys<=g_.top_k && rows>=1 && rows<=4 &&
++        !w.prompt_rows(rows) && segs_.empty() && !m_.tp2() && m_.slots()==1 && !m_.adapters();
++    if(direct){
++        static thread_local unsigned seen=0;
++        unsigned bit=state<0?1:2;
++        if(!(seen&bit)){seen|=bit;std::fprintf(stderr,"NS_SHORT state=%d bound=%lld limit=%d\n",state,(long long)keys,int(g_.top_k));}
++    }
++    sdsa_keys(w, s, c, x, rows, pos, direct, xq, state);
+     const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows;
+     const int H = g_.idx_heads;
+     const float scale = 1.0f / std::sqrt((float) g_.head_dim);
+@@ -467,6 +475,7 @@
+     };
+     float* att = w.att;
+     const auto attend = [&](const SdsaCache& sc, int row0, int nrows, int64_t kb) {
++        if(direct){window_attend(row0,nrows,sc,kb,nullptr);return;}
+         uint32_t* k_panels = nullptr;
+         uint32_t* k_panels_hi = nullptr;
+         int64_t k_split = 0;

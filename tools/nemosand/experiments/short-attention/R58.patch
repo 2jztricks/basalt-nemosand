@@ -1,0 +1,209 @@
+--- a/session_mtp.cpp
++++ b/session_mtp.cpp
+@@ -332,11 +332,19 @@
+         bk::rms_norm_rows(ds_.x, mt.moe.norm, 1, E, eps, w.xr, stream_);
+         // the routed experts read the block's input before its mixer: they run on the side stream beside the attention and
+         // the shared expert (as a window's blocks)
++        static const bool parallel=[](){auto p=std::getenv("NS_STAGE");return p && std::atoi(p)==1;}();
++        const bool early=parallel && !m_.adapters() && !m_.tp2() && m_.slots()==1 &&
++             !w.prompt_rows(1) && w.latn!=w.xf && w.latn!=w.xa && w.latn!=w.xln && w.latn!=w.upd;
+         const bool ring = j == 0 && m_.experts()->draft_ram_step0();
+         cudaEventRecord(fork_ev_, stream_);
+         cudaStreamWaitEvent(side_, fork_ev_, 0);
+         std::swap(stream_, side_);
+-        moe_start(w, mt.moe, w.xr, 1, ring);   // wait for RAM experts only on the first draft step
++        moe_start(w, mt.moe, w.xr, 1, ring);
++        if(early){
++            static thread_local bool seen=false;
++            if(!seen){seen=true;std::fprintf(stderr,"NS_DRAFT_SIDE enabled\n");}
++            moe_finish(w, mt.moe, 1, ring, w.routed);
++        }
+         std::swap(stream_, side_);
+         cudaEventRecord(join_ev_, side_);
+         bk::rms_norm_rows(ds_.x, mt.attn_norm, 1, E, eps, w.xa, stream_);
+@@ -344,7 +352,7 @@
+         bk::add_rms_norm(ds_.x, w.upd, nullptr, mt.ffn_norm, 1, E, eps, ds_.res, w.xf, stream_);
+         window_mlp(w, mt.moe.sh_up, mt.moe.sh_down, 1);
+         cudaStreamWaitEvent(stream_, join_ev_, 0);
+-        moe_finish(w, mt.moe, 1, ring, w.routed);
++        if(!early)moe_finish(w, mt.moe, 1, ring, w.routed);
+         bk::add_rms_norm(w.routed, w.upd, ds_.res, mt.norm, 1, E, eps, nullptr, w.hn, stream_);
+         // the draft head through its 2-bit copy: the pick (its token through the draft map), its probability with the
+         // map (as sample_greedy_top_prob leaves it), else its log probability (as row_logprobs)
+--- a/session_forward.cpp
++++ b/session_forward.cpp
+@@ -39,6 +39,16 @@
+ // blocks' launches and the draw.
+ #include "models/mistral5/session_internal.hpp"
+ #include "stripe.hpp"
++namespace basalt::models::mistral5::asym {
++void route_grid(const float*,const uint16_t*,int,float*,const uint8_t*,const void*,float*,cudaStream_t);
++struct JoinQkv {
++    const uint8_t *weight=nullptr;
++    bool ready=false;
++    ~JoinQkv();
++};
++static thread_local JoinQkv* join_qkv=nullptr;
++JoinQkv::~JoinQkv(){if(join_qkv==this)join_qkv=nullptr;}
++}
+ 
+ #include "basalt/core/window_sync.hpp"
+ #include "basalt/kernels/bf16_gemv.hpp"
+@@ -414,7 +424,7 @@
+     const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows, kwr = s.idx_kw.rows;
+     const int H = keys_only ? 0 : g_.idx_heads;
+ #ifdef BASALT_NEMOSAND_M4
+-    if(ns_projection() && state>=0 && !keys_only && !w.prompt_rows(rows) && segs_.empty() &&
++    if(ns_projection() && state>=0 && !w.prompt_rows(rows) && segs_.empty() &&
+        !m_.tp2() && m_.slots()==1 && !m_.adapters() && rows>=1 && rows<=4 &&
+        E==3072 && ld==4608 && kwr==144 && s.qkv.K==E && !s.qkv.paired){
+         if(!xq)bk::native_quantize_q8_1(x,w.xq,E,rows,stream_);
+@@ -426,7 +436,8 @@
+     }else
+ #endif
+     {
+-        mx8(w, s.qkv, xq ? nullptr : x, rows, w.proj);
++        if(!(asym::join_qkv && asym::join_qkv->ready && asym::join_qkv->weight==s.qkv.w))
++            mx8(w, s.qkv, xq ? nullptr : x, rows, w.proj);
+         adapt(w, {{At::Q, w.proj}, {At::K, w.proj + qd}, {At::V, w.proj + qd + g_.head_dim}}, ld, x, rows, w.ad_z);
+         bf16(w, s.idx_kw.w, kwr, E, x, rows, w.kw, kwr);
+     }
+@@ -450,7 +461,15 @@
+ // segment's rows read its session's cache (layer `state`) up to its own keys' bound.
+ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
+                    int64_t keys, float* out, bool xq, int state, int64_t prompt_end) {
+-    sdsa_keys(w, s, c, x, rows, pos, false, xq, state);
++    static const bool fast=[](){auto p=std::getenv("NS_STAGE");return p && std::atoi(p)>0;}();
++    const bool direct=fast && keys>0 && keys<=g_.top_k && rows>=1 && rows<=4 &&
++        !w.prompt_rows(rows) && segs_.empty() && !m_.tp2() && m_.slots()==1 && !m_.adapters();
++    if(direct){
++        static thread_local unsigned seen=0;
++        unsigned bit=state<0?1:2;
++        if(!(seen&bit)){seen|=bit;std::fprintf(stderr,"NS_SHORT state=%d bound=%lld limit=%d\n",state,(long long)keys,int(g_.top_k));}
++    }
++    sdsa_keys(w, s, c, x, rows, pos, direct, xq, state);
+     const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows;
+     const int H = g_.idx_heads;
+     const float scale = 1.0f / std::sqrt((float) g_.head_dim);
+@@ -467,6 +486,7 @@
+     };
+     float* att = w.att;
+     const auto attend = [&](const SdsaCache& sc, int row0, int nrows, int64_t kb) {
++        if(direct){window_attend(row0,nrows,sc,kb,nullptr);return;}
+         uint32_t* k_panels = nullptr;
+         uint32_t* k_panels_hi = nullptr;
+         int64_t k_split = 0;
+@@ -746,7 +766,14 @@
+         g_.n_expert == 512 && !(reinterpret_cast<uintptr_t>(x) & 7u) && !(reinterpret_cast<uintptr_t>(mw.lat_down.w) & 3u)) {
+         if (ring && rows <= 4 && m_.slots() == 1 && m_.batch_rows() == 0 && !(reinterpret_cast<uintptr_t>(x) & 15u) &&
+             !(reinterpret_cast<uintptr_t>(mw.router.w) & 7u))
+-            bk::router_logits_3072(x, mw.router.w, rows, w.rlog, stream_);
++        {
++            if(auto *join=asym::join_qkv){
++                asym::route_grid(x,mw.router.w,rows,w.rlog,join->weight,w.xq,w.proj,stream_);
++                join->ready=true;
++                static thread_local bool seen=false;
++                if(!seen){seen=true;std::fprintf(stderr,"NS_ROUTE_GRID active\n");}
++            }else bk::router_logits_3072(x, mw.router.w, rows, w.rlog, stream_);
++        }
+         else
+             bk::router_logits_bf16(x, mw.router.w, rows, ra, w.rlog, stream_);
+         bk::router_select_latent(w.rlog, mw.bias, rows, ra.weight_scale, ids, w.rw, x, mw.lat_down.w, w.lat, stream_);
+@@ -943,6 +970,7 @@
+         // so mid()'s latent_combine(..., w.latn) would overwrite w.xf before adapted_mlp() reads it.
+         const bool scan_beside = !fork && b.b.kind == Kind::Gdp && prompt_->own_scan_bufs() &&
+                                  !touched(w, At::Up) && !touched(w, At::Down);
++        asym::JoinQkv join;
+         const bool measure=timed && b.b.kind==Kind::Gdp && b.moe.layer>=0;
+         if(measure)asym::stripe->block(++recurrent,stream_);
+         if(asym::stripe && b.b.kind==Kind::Gdp && window && fork && xq && !w.prompt && E==3072 &&
+@@ -964,6 +992,13 @@
+                 // projection, a kernel that calls pdl_wait before it reads or writes anything; the product's own pdl_wait
+                 // therefore still covers everything before it. When every expert is on the card there is no hand-off to
+                 // start early, so the whole routed branch runs beside the mixer instead of delaying it.
++                static const bool joint=[](){auto p=std::getenv("NS_STAGE");return p && std::atoi(p)==1;}();
++                if(joint && route_first && b.b.kind==Kind::Sdsa && window && xq && !w.prompt &&
++                   !ns_projection() && !m_.tp2() && m_.slots()==1 && !m_.adapters() && segs_.empty() &&
++                   b.sdsa.qkv.K==3072 && b.sdsa.qkv.rows==4608 && !b.sdsa.qkv.paired && rows>=1 && rows<=4){
++                    join.weight=b.sdsa.qkv.w;
++                    asym::join_qkv=&join;
++                }
+                 const int32_t* ids = route_first ? moe_route(w, b.moe, w.xr, rows, true) : nullptr;
+                 
+                 cudaEventRecord(fork_ev_, stream_);
+--- a/rows.cu
++++ b/rows.cu
+@@ -1045,3 +1045,73 @@
+     if(cudaPeekAtLastError()!=cudaSuccess)throw std::runtime_error("NS_REPLAY launch failed");
+ }
+ }
++
++namespace basalt::models::mistral5::asym {
++namespace rg {
++// Router and QKV read independent activations produced together by stream_step.
++// Split the persistent grid into 160 router and 96 attention blocks on the 5080.
++constexpr int kLogitThreads=256;
++template<int NT> __device__ __forceinline__ void gate_row(int row,const float* x,const uint16_t* gate,float* logits){
++
++    __shared__ float red[NT * (kLogitThreads / 32)];
++    
++    const auto* weights = reinterpret_cast<const uint2*>(gate + (size_t) row * 3072);
++    uint2 bits[3];
++#pragma unroll
++    for (int c = 0; c < 3; ++c) {
++        const uint2* p = weights + threadIdx.x + kLogitThreads * c;
++        asm volatile("ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(bits[c].x), "=r"(bits[c].y) : "l"(p) : "memory");
++    }
++    
++    
++    float4 w[3];
++#pragma unroll
++    for (int c = 0; c < 3; ++c) {
++        const uint2 u = bits[c];
++        w[c] = make_float4(__uint_as_float(u.x << 16), __uint_as_float(u.x & 0xffff0000u),
++                           __uint_as_float(u.y << 16), __uint_as_float(u.y & 0xffff0000u));
++    }
++    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
++#pragma unroll
++    for (int t = 0; t < NT; ++t) {
++        const float4* xv = reinterpret_cast<const float4*>(x + (size_t) t * 3072);
++        float acc = 0.f;
++#pragma unroll
++        for (int c = 0; c < 3; ++c) {
++            const float4 v = xv[threadIdx.x + c * kLogitThreads];
++            acc = fmaf(w[c].x, v.x, acc);
++            acc = fmaf(w[c].y, v.y, acc);
++            acc = fmaf(w[c].z, v.z, acc);
++            acc = fmaf(w[c].w, v.w, acc);
++        }
++        for(int i=16;i;i>>=1)acc+=__shfl_xor_sync(0xffffffffu,acc,i);
++        if (lane == 0) red[t * (kLogitThreads / 32) + warp] = acc;
++    }
++    __syncthreads();
++    if (threadIdx.x < NT) {
++        float s = 0.f;
++#pragma unroll
++        for (int i = 0; i < kLogitThreads / 32; ++i) s += red[threadIdx.x * (kLogitThreads / 32) + i];
++        logits[(size_t) threadIdx.x * 512 + row] = s;
++    }
++}
++template<int NT> __global__ void __launch_bounds__(256,2)
++route_qkv(const float* x,const uint16_t* gate,float* logits,const uint8_t* w,const uint32_t* q,float* out){
++    __shared__ float buf[8*16*9];
++    const int id=blockIdx.x;
++    if(id<160){
++        for(int i=id;i<512;i+=160){gate_row<NT>(i,x,gate,logits);__syncthreads();}
++    }else{
++        for(int i=id-160;i<288;i+=96){
++            mx_mmvq_stage<46,1,8,false,16,false,true,0>(w,q,out,3072,NT,864,4608,i*16,0,threadIdx.x,buf);
++            __syncthreads();
++        }
++    }
++}
++}
++void route_grid(const float* x,const uint16_t* gate,int n,float* logits,const uint8_t* w,const void* q,float* out,cudaStream_t st){
++    auto k=n==4?rg::route_qkv<4>:n==3?rg::route_qkv<3>:n==2?rg::route_qkv<2>:rg::route_qkv<1>;
++    k<<<256,256,0,st>>>(x,gate,logits,w,static_cast<const uint32_t*>(q),out);
++    if(cudaPeekAtLastError()!=cudaSuccess)throw std::runtime_error("NS_ROUTE_GRID launch failed");
++}
++}
