@@ -1,0 +1,152 @@
+diff --git a/src/models/mistral5/decode_copies.hpp b/src/models/mistral5/decode_copies.hpp
+--- a/src/models/mistral5/decode_copies.hpp
++++ b/src/models/mistral5/decode_copies.hpp
+@@ -34,8 +34,11 @@
+             free_out = (uint64_t) free;
+             return true;
+         }
++        bool peer_draft() const { return tier.peer() != nullptr; }
++        int draft_rank(int rank) const { return tier.ranked(DecodePlan::kDraft, rank); }
+         DecodePlan::Source locate(int layer, int expert) const {
+             const auto s = tier.locate(layer, expert);
++            if (s.peer) return {true, nullptr};
+             return DecodePlan::Source{s.dev != nullptr, s.dev ? nullptr : tier.pinned_blob(layer, expert)};
+         }
+         bool ensure_stream(std::string& err) {
+diff --git a/src/models/mistral5/decode_copies_state.hpp b/src/models/mistral5/decode_copies_state.hpp
+--- a/src/models/mistral5/decode_copies_state.hpp
++++ b/src/models/mistral5/decode_copies_state.hpp
+@@ -30,18 +30,18 @@
+ };
+ 
+ /// Whether optional decode copies may borrow spare VRAM above the tier floor.
+-inline bool decode_copies_eligible(const DecodeCopiesConfig& c) {
+-    return c.automatic && c.slots >= 1 && c.mtp && !c.has_peer && !c.has_file_spill && !c.integrated &&
++inline bool decode_copies_eligible(const DecodeCopiesConfig& c, bool peer_draft = false) {
++    return c.automatic && c.slots >= 1 && c.mtp && (!c.has_peer || (peer_draft && c.slots == 1)) && !c.has_file_spill && !c.integrated &&
+            c.n_layers == DecodePlan::kDraft + 1 && c.n_moe == DecodePlan::kDraft &&
+            c.n_expert == DecodePlan::kExperts && c.blob_bytes > 0 && c.blob_bytes % 256 == 0 && c.uniform_blobs;
+ }
+ 
+ /// Borrowable VRAM above `free_floor + kDecodeCopiesGuard`; 0 when the tier failed or still has closed slots.
+ inline uint64_t decode_copies_room(uint64_t free_bytes, uint64_t free_floor, bool tier_failed,
+-                                   uint64_t closed_wanted) {
++                                   uint64_t closed_wanted, uint64_t guard = kDecodeCopiesGuard) {
+     if (tier_failed || closed_wanted > 0) return 0;
+     constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
+-    const uint64_t keep = free_floor > kMax - kDecodeCopiesGuard ? kMax : free_floor + kDecodeCopiesGuard;
++    const uint64_t keep = free_floor > kMax - guard ? kMax : free_floor + guard;
+     return free_bytes > keep ? free_bytes - keep : 0;
+ }
+ 
+@@ -76,10 +76,24 @@
+             err = "cannot query memory for decode copies";
+             return false;
+         }
+-        const uint64_t room = decode_copies_room(free, ops.free_floor(), false, 0);
+-        if (!room) return true;
+         DecodePlan next;
+-        next.build(bytes_, pad_, room, [&](int layer, int expert) { return ops.locate(layer, expert); });
++        bool draft = false;
++        auto locate = [&](int layer, int expert) { return ops.locate(layer, expert); };
++        if constexpr (requires { ops.peer_draft(); ops.draft_rank(0); }) {
++            draft = ops.peer_draft();
++            if (draft) {
++                // Single-slot peer mode. Retain the configured floor or 512 MiB, whichever is
++                // larger, plus 160 MiB for graph growth. KV growth can reclaim the loan.
++                const uint64_t floor = std::max<uint64_t>(ops.free_floor(), 512ull << 20);
++                const uint64_t room = decode_copies_room(free, floor, false, 0, 160ull << 20);
++                next.build_draft(bytes_, pad_, room, [&](int r) { return ops.draft_rank(r); }, locate);
++            }
++        }
++        if (!draft) {
++            const uint64_t room = decode_copies_room(free, ops.free_floor(), false, 0);
++            if (!room) return true;
++            next.build(bytes_, pad_, room, locate);
++        }
+         if (!next.size) return true;
+         if (!ops.ensure_stream(err)) return false;
+         const CopyAlloc rc = ops.alloc_buffer(next.size, data_);
+diff --git a/src/models/mistral5/experts.cpp b/src/models/mistral5/experts.cpp
+--- a/src/models/mistral5/experts.cpp
++++ b/src/models/mistral5/experts.cpp
+@@ -505,7 +505,11 @@
+     const DecodeCopiesConfig copy_cfg{automatic, m.slots(), m.mtp() != nullptr, tier.peer() != nullptr,
+                                       tier.spill().experts != 0, core::current_device_integrated(), n_layers, g.n_moe,
+                                       g.n_expert, copy_blob, uniform_blobs};
+-    if (decode_copies_eligible(copy_cfg)) p.copies.enable(copy_blob);
++    bool peer_draft = false;
++#ifdef BASALT_NEMOSAND_M4
++    peer_draft = automatic && copy_cfg.has_peer && copy_cfg.slots == 1 && tier.peers().size() == 1;
++#endif
++    if (decode_copies_eligible(copy_cfg, peer_draft)) p.copies.enable(copy_blob);
+     // the hand-off stays up even with every expert on the card: SLEEP gives the card's copies back
+     p.server = std::thread([&p] { p.serve(); });
+     if (!p.off)
+@@ -563,7 +567,12 @@
+     if (draft) {
+         const uint64_t before = p.copies.epoch();
+         if (!p.copies.advance(*p.tier, err)) return false;
+-        if (p.copies.epoch() != before) p.tables = false;
++        if (p.copies.epoch() != before) {
++            p.tables = false;
++#ifdef BASALT_NEMOSAND_M4
++            if (p.tier->peer()) basalt::log::info("NS borrow","published mask=%x",p.copies.ready());
++#endif
++        }
+     }
+     // The drafter uses the final layer. Only earlier layers promote experts, within their own
+     // slots. With its table still current, leave those copies in flight until the next window.
+diff --git a/src/models/mistral5/model.cpp b/src/models/mistral5/model.cpp
+--- a/src/models/mistral5/model.cpp
++++ b/src/models/mistral5/model.cpp
+@@ -831,7 +831,15 @@
+ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
+     if (tp2_) return attach_tp2(sessions);
+     std::string err;
+-    const bool decode_copies = automatic_copies(req) && !req.reproducible;
++    bool decode_copies = automatic_copies(req) && !req.reproducible;
++#ifdef BASALT_NEMOSAND_M4
++    if (const char* v = std::getenv("NS_BORROW_DRAFT"); v && std::string(v) == "1" &&
++        req.gpus.mode == program::GpuMode::Peer && req.gpus.cards.size() == 2 &&
++        slots_ == 1 && automatic_placement(req) && !req.reproducible) {
++        decode_copies = true;
++        basalt::log::info("NS borrow", "peer draft requested");
++    }
++#endif
+     if (!tier_->attach(err) || !(experts_ = TierExperts::make(*this, *tier_, tier_rows_, decode_copies, err)))
+         return {model::Status::Error, "mistral5: " + err};
+     if (!pack_paired_downs(0, err)) return {model::Status::Error, "mistral5: " + err};
+diff --git a/src/models/mistral5/residency.hpp b/src/models/mistral5/residency.hpp
+--- a/src/models/mistral5/residency.hpp
++++ b/src/models/mistral5/residency.hpp
+@@ -74,6 +74,29 @@
+         }
+     }
+ 
++    // Only the drafter may omit RAM contributions. Copy a bounded, ranked subset of
++    // those experts without displacing any target expert or changing its owner.
++    template<class Rank, class Locate>
++    void build_draft(uint64_t bytes, uint64_t pad, uint64_t room, Rank rank, Locate locate) {
++        if (!bytes || room < pad) return;
++        const uint64_t count = std::min<uint64_t>(96, (room - pad) / bytes);
++        if (!count) return;
++        bool seen[kExperts]{};
++        for (int i = 0; i < kExperts && copies.size() < count; ++i) {
++            const int e = rank(i);
++            if (e < 0 || e >= kExperts || seen[e]) continue;
++            seen[e] = true;
++            const Source src = locate(kDraft, e);
++            if (src.resident || !src.pinned) continue;
++            copies.push_back({kDraft, e, src.pinned, size});
++            size += bytes;
++        }
++        if (!copies.empty()) {
++            reserved = 1u << kDraft;
++            size += pad;
++        }
++    }
++
+     bool end_layer(size_t sent) const {
+         return sent && sent <= copies.size() &&
+                (sent == copies.size() || copies[sent].layer != copies[sent - 1].layer);
